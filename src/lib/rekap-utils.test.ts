@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  applyVideoLockState,
   buildProfileUrl,
   calculateSelectionSummary,
   formatViews,
@@ -150,5 +151,51 @@ test('matchesVideoFilters applies AND logic when both keyword and tagAccount are
   assert.equal(matchesVideoFilters(caption, '', 'podcaster_id'), true);
   assert.equal(matchesVideoFilters(caption, '#saham', ''), true);
 });
+
+test('applyVideoLockState locks selected videos and unlocks individual videos cleanly', () => {
+  const sample: VideoItem[] = [
+    {
+      video_id: 'v1',
+      platform: 'YouTube',
+      date: '2026-12-09',
+      url: 'https://www.youtube.com/watch?v=v1',
+      caption: 'Video 1',
+      views: 1200,
+      talent: 'Andi',
+      status: 'Tayang',
+      isLocked: false,
+    },
+    {
+      video_id: 'v2',
+      platform: 'TikTok',
+      date: '2026-12-09',
+      url: 'https://www.tiktok.com/@a/video/2',
+      caption: 'Video 2',
+      views: 800,
+      talent: 'Budi',
+      status: 'Selesai',
+      isLocked: false,
+    },
+  ];
+
+  // Locking v1 and v2 simulates "Tandai Sudah Diinput"
+  const locked = applyVideoLockState(sample, ['v1', 'v2'], true);
+  assert.equal(locked[0].isLocked, true);
+  assert.equal(locked[1].isLocked, true);
+  assert.deepEqual(calculateSelectionSummary(locked, ['v1', 'v2']), {
+    selectedCount: 0,
+    totalViews: 0,
+  });
+
+  // Unlocking only v1 simulates single-row "Buka Kunci"
+  const singleUnlocked = applyVideoLockState(locked, ['v1'], false);
+  assert.equal(singleUnlocked[0].isLocked, false);
+  assert.equal(singleUnlocked[1].isLocked, true);
+  assert.deepEqual(calculateSelectionSummary(singleUnlocked, ['v1', 'v2']), {
+    selectedCount: 1,
+    totalViews: 1200,
+  });
+});
+
 
 

@@ -13,6 +13,8 @@ interface VideoResultsTableProps {
   selectedIds: Set<string>;
   searching: boolean;
   exportingType: 'xlsx' | 'pdf' | null;
+  markingReported?: boolean;
+  unlockingVideoId?: string | null;
   resetting?: boolean;
   statusMessage: { type: 'info' | 'error' | 'success'; text: string } | null;
   onToggleSelect: (videoId: string) => void;
@@ -24,6 +26,8 @@ interface VideoResultsTableProps {
   ) => void;
   onExportExcel: () => void;
   onExportPdf: () => void;
+  onMarkReported: () => void;
+  onUnlockVideo: (videoId: string) => void;
   onRequestReset: () => void;
 }
 
@@ -32,6 +36,8 @@ export function VideoResultsTable({
   selectedIds,
   searching,
   exportingType,
+  markingReported = false,
+  unlockingVideoId = null,
   resetting = false,
   statusMessage,
   onToggleSelect,
@@ -39,6 +45,8 @@ export function VideoResultsTable({
   onUpdateVideoField,
   onExportExcel,
   onExportPdf,
+  onMarkReported,
+  onUnlockVideo,
   onRequestReset,
 }: VideoResultsTableProps) {
   const { selectedCount, totalViews } = calculateSelectionSummary(videos, selectedIds);
@@ -214,9 +222,21 @@ export function VideoResultsTable({
 
                       <td className="py-3.5 px-3">
                         {video.isLocked ? (
-                          <span className="text-xs font-semibold text-[#0B162C]/65 whitespace-nowrap">
-                            Sudah Diinput
-                          </span>
+                          <div className="flex flex-col items-start gap-1">
+                            <span className="text-xs font-semibold text-[#0B162C]/70 whitespace-nowrap">
+                              Sudah Diinput
+                            </span>
+                            <button
+                              type="button"
+                              disabled={unlockingVideoId === video.video_id || resetting}
+                              onClick={() => onUnlockVideo(video.video_id)}
+                              className="text-[11px] font-semibold text-[#1F54DE] hover:underline disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                            >
+                              {unlockingVideoId === video.video_id
+                                ? 'Membuka...'
+                                : 'Buka Kunci'}
+                            </button>
+                          </div>
                         ) : (
                           <select
                             value={video.status}
@@ -280,7 +300,7 @@ export function VideoResultsTable({
         <div className="flex flex-wrap items-center gap-3 shrink-0">
           <button
             type="button"
-            disabled={selectedCount === 0 || exportingType !== null}
+            disabled={selectedCount === 0 || exportingType !== null || markingReported}
             onClick={onExportExcel}
             className="neu-btn-primary px-5 py-3 rounded-xl text-sm font-semibold whitespace-nowrap disabled:opacity-50 cursor-pointer"
           >
@@ -289,11 +309,20 @@ export function VideoResultsTable({
 
           <button
             type="button"
-            disabled={selectedCount === 0 || exportingType !== null}
+            disabled={selectedCount === 0 || exportingType !== null || markingReported}
             onClick={onExportPdf}
             className="neu-btn-primary px-5 py-3 rounded-xl text-sm font-semibold whitespace-nowrap disabled:opacity-50 cursor-pointer"
           >
             {exportingType === 'pdf' ? 'Mengekspor PDF...' : 'Export PDF'}
+          </button>
+
+          <button
+            type="button"
+            disabled={selectedCount === 0 || exportingType !== null || markingReported}
+            onClick={onMarkReported}
+            className="neu-btn-navy px-5 py-3 rounded-xl text-sm font-semibold whitespace-nowrap disabled:opacity-50 cursor-pointer"
+          >
+            {markingReported ? 'Menandai...' : 'Tandai Sudah Diinput'}
           </button>
         </div>
       </div>

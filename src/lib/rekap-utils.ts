@@ -214,6 +214,18 @@ export function calculateSelectionSummary(
   return { selectedCount, totalViews };
 }
 
+export function applyVideoLockState(
+  videos: VideoItem[],
+  targetIds: Set<string> | string[],
+  isLocked: boolean
+): VideoItem[] {
+  const idSet = targetIds instanceof Set ? targetIds : new Set(targetIds);
+  if (idSet.size === 0) return videos;
+  return videos.map((video) =>
+    idSet.has(video.video_id) ? { ...video, isLocked } : video
+  );
+}
+
 export function formatViews(views: number): string {
   const safe = Number.isFinite(views) ? Math.max(0, Math.round(views)) : 0;
   return new Intl.NumberFormat('id-ID').format(safe);

@@ -63,3 +63,19 @@ body {
 .neu-btn-primary:active:not(:disabled) {
   transform: translateY(1px);
 }
+
+.neu-btn-navy {
+  background-color: #0B162C;
+  color: #FFFFFF;
+  box-shadow: 6px 6px 12px #C3CEE0, -4px -4px 10px #FFFFFF;
+  transition: background-color 180ms cubic-bezier(0.16, 1, 0.3, 1), transform 180ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.neu-btn-navy:hover:not(:disabled) {
+  background-color: #152544;
+}
+
+.neu-btn-navy:active:not(:disabled) {
+  transform: translateY(1px);
+}
+

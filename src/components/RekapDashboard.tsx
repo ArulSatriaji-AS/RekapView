@@ -7,6 +7,7 @@ import {
   ExportVideoPayload,
   VideoItem,
   VideoStatus,
+  applyVideoLockState,
 } from '@/lib/rekap-utils';
 import { Sidebar, SidebarTab } from './Sidebar';
 import { AccountManager } from './AccountManager';
@@ -62,6 +63,8 @@ export function RekapDashboard({ initialEnvStatus }: RekapDashboardProps) {
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [searching, setSearching] = useState(false);
   const [exportingType, setExportingType] = useState<'xlsx' | 'pdf' | null>(null);
+  const [markingReported, setMarkingReported] = useState(false);
+  const [unlockingVideoId, setUnlockingVideoId] = useState<string | null>(null);
   const [resetConfirmOpen, setResetConfirmOpen] = useState(false);
   const [resettingData, setResettingData] = useState(false);
   const [statusMessage, setStatusMessage] = useState<{
@@ -404,10 +407,7 @@ export function RekapDashboard({ initialEnvStatus }: RekapDashboardProps) {
     lockedIds: string[],
     exportedPayloads: ExportVideoPayload[]
   ) {
-    const lockedSet = new Set(lockedIds);
-    setVideos((prev) =>
-      prev.map((v) => (lockedSet.has(v.video_id) ? { ...v, isLocked: true } : v))
-    );
+    setVideos((prev) => applyVideoLockState(prev, lockedIds, true));
     setSelectedIds((prev) => {
       const next = new Set(prev);
       for (const id of lockedIds) next.delete(id);
@@ -463,13 +463,9 @@ export function RekapDashboard({ initialEnvStatus }: RekapDashboardProps) {
       anchor.remove();
       URL.revokeObjectURL(downloadUrl);
 
-      lockExportedVideosInUi(
-        payload.map((p) => p.video_id),
-        payload
-      );
       setStatusMessage({
         type: 'success',
-        text: `${payload.length} video berhasil diekspor ke Excel dan dikunci agar tidak terduplikasi.`,
+        text: `${payload.length} video berhasil diekspor ke Excel.`,
       });
     } catch {
       setStatusMessage({
@@ -488,38 +484,11 @@ export function RekapDashboard({ initialEnvStatus }: RekapDashboardProps) {
     setExportingType('pdf');
     setStatusMessage(null);
     try {
-      const res = await fetch('/api/videos/export', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Requested-With': 'RekapView',
-        },
-        body: JSON.stringify({ videos: payload, format: 'json' }),
-      });
-
-      const data = (await res.json()) as {
-        success?: boolean;
-        lockedVideoIds?: string[];
-        error?: string;
-      };
-
-      if (!res.ok || !data.success) {
-        setStatusMessage({
-          type: 'error',
-          text: data.error || 'Gagal menyimpan data sebelum ekspor PDF.',
-        });
-        return;
-      }
-
       const { generateRekapPdf } = await import('@/lib/pdf-export');
       await generateRekapPdf(payload);
-      lockExportedVideosInUi(
-        data.lockedVideoIds ?? payload.map((p) => p.video_id),
-        payload
-      );
       setStatusMessage({
         type: 'success',
-        text: `${payload.length} video berhasil diekspor ke PDF dan dikunci agar tidak terduplikasi.`,
+        text: `${payload.length} video berhasil diekspor ke PDF.`,
       });
     } catch {
       setStatusMessage({
@@ -528,6 +497,103 @@ export function RekapDashboard({ initialEnvStatus }: RekapDashboardProps) {
       });
     } finally {
       setExportingType(null);
+    }
+  }
+
+  async function handleMarkReported() {
+    const payload = getSelectedPayloads();
+    if (payload.length === 0) return;
+
+    setMarkingReported(true);
+    setStatusMessage(null);
+    try {
+      const res = await fetch('/api/videos/mark-reported', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'RekapView',
+        },
+        body: JSON.stringify({ videos: payload }),
+      });
+
+      const data = (await res.json().catch(() => ({}))) as {
+        success?: boolean;
+        lockedVideoIds?: string[];
+        error?: string;
+      };
+
+      if (!res.ok || !data.success) {
+        setStatusMessage({
+          type: 'error',
+          text: data.error || 'Gagal menandai video sebagai Sudah Diinput.',
+        });
+        return;
+      }
+
+      lockExportedVideosInUi(
+        data.lockedVideoIds ?? payload.map((p) => p.video_id),
+        payload
+      );
+      setStatusMessage({
+        type: 'success',
+        text: `${payload.length} video berhasil ditandai Sudah Diinput.`,
+      });
+    } catch {
+      setStatusMessage({
+        type: 'error',
+        text: 'Gagal menghubungi server saat menandai video.',
+      });
+    } finally {
+      setMarkingReported(false);
+    }
+  }
+
+  async function handleUnlockSingleVideo(videoId: string) {
+    setUnlockingVideoId(videoId);
+    setStatusMessage(null);
+    try {
+      const res = await fetch('/api/videos/mark-reported', {
+        method: 'DELETE',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'RekapView',
+        },
+        body: JSON.stringify({ videoId }),
+      });
+
+      const data = (await res.json().catch(() => ({}))) as {
+        success?: boolean;
+        error?: string;
+      };
+
+      if (!res.ok || !data.success) {
+        setStatusMessage({
+          type: 'error',
+          text: data.error || 'Gagal membuka kunci video.',
+        });
+        return;
+      }
+
+      if (!currentUser) {
+        setGuestReported((prev) => {
+          const next = prev.filter((item) => item.video_id !== videoId);
+          writeGuestReported(next);
+          return next;
+        });
+      }
+
+      setVideos((prev) => applyVideoLockState(prev, [videoId], false));
+      setStatusMessage({
+        type: 'success',
+        text: 'Kunci video berhasil dibuka. Video kini dapat dipilih kembali.',
+      });
+    } catch {
+      setStatusMessage({
+        type: 'error',
+        text: 'Terjadi gangguan saat membuka kunci video.',
+      });
+    } finally {
+      setUnlockingVideoId(null);
     }
   }
 
@@ -714,6 +780,8 @@ export function RekapDashboard({ initialEnvStatus }: RekapDashboardProps) {
                     selectedIds={selectedIds}
                     searching={searching}
                     exportingType={exportingType}
+                    markingReported={markingReported}
+                    unlockingVideoId={unlockingVideoId}
                     resetting={resettingData}
                     statusMessage={statusMessage}
                     onToggleSelect={handleToggleSelect}
@@ -721,6 +789,8 @@ export function RekapDashboard({ initialEnvStatus }: RekapDashboardProps) {
                     onUpdateVideoField={handleUpdateVideoField}
                     onExportExcel={handleExportExcel}
                     onExportPdf={handleExportPdf}
+                    onMarkReported={handleMarkReported}
+                    onUnlockVideo={handleUnlockSingleVideo}
                     onRequestReset={() => setResetConfirmOpen(true)}
                   />
                 </div>

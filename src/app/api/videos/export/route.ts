@@ -1,7 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import ExcelJS from 'exceljs';
-import { initDb } from '@/lib/db';
-import { getSessionFromRequest, isTrustedMutationRequest } from '@/lib/auth';
+import { isTrustedMutationRequest } from '@/lib/auth';
 import {
   ExportVideoPayload,
   isSafeHttpUrl,
@@ -166,38 +165,19 @@ export async function POST(req: NextRequest) {
       sanitizedVideos.push({
         video_id: item.video_id.trim(),
         platform: item.platform,
-        date: typeof item.date === 'string' && item.date.trim() ? item.date.trim() : new Date().toISOString().slice(0, 10),
+        date:
+          typeof item.date === 'string' && item.date.trim()
+            ? item.date.trim()
+            : new Date().toISOString().slice(0, 10),
         url: item.url.trim(),
         talent: typeof item.talent === 'string' ? item.talent.trim() : '',
-        views: Number.isFinite(Number(item.views)) ? Math.max(0, Math.round(Number(item.views))) : 0,
+        views: Number.isFinite(Number(item.views))
+          ? Math.max(0, Math.round(Number(item.views)))
+          : 0,
         caption: typeof item.caption === 'string' ? item.caption.trim() : '',
         status: item.status === 'Selesai' ? 'Selesai' : 'Tayang',
       });
     }
-
-    const session = getSessionFromRequest(req);
-    if (session) {
-      const db = await initDb();
-      for (const v of sanitizedVideos) {
-        const existing = await db.execute({
-          sql: `SELECT id FROM reported_videos WHERE user_id = ? AND video_id = ? LIMIT 1`,
-          args: [session.id, v.video_id],
-        });
-        if (existing.rows.length > 0) continue;
-
-        try {
-          await db.execute({
-            sql: `INSERT INTO reported_videos (user_id, video_id, platform, url, talent, views, caption, status)
-                  VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-            args: [session.id, v.video_id, v.platform, v.url, v.talent, v.views, v.caption, v.status],
-          });
-        } catch {
-          // Handle legacy UNIQUE(video_id) gracefully without aborting export
-        }
-      }
-    }
-
-    const lockedVideoIds = sanitizedVideos.map((v) => v.video_id);
 
     if (body.format === 'xlsx') {
       const buffer = await buildExcelBuffer(sanitizedVideos);
@@ -208,18 +188,17 @@ export async function POST(req: NextRequest) {
           'Content-Type':
             'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
           'Content-Disposition': `attachment; filename="RekapView-${today}.xlsx"`,
-          'X-Locked-Video-Ids': JSON.stringify(lockedVideoIds),
         },
       });
     }
 
     return NextResponse.json({
       success: true,
-      lockedVideoIds,
+      count: sanitizedVideos.length,
     });
   } catch {
     return NextResponse.json(
-      { error: 'Gagal menyimpan atau mengekspor data video.' },
+      { error: 'Gagal mengekspor data video.' },
       { status: 500 }
     );
   }
