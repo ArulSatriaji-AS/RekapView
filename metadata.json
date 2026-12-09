@@ -1,0 +1,6 @@
+{
+  "name": "RekapView",
+  "description": "Aplikasi rekapitulasi views video media sosial dengan verifikasi bio akun, kunci anti-duplikat, dan ekspor Excel serta PDF.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

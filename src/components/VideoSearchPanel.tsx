@@ -1,0 +1,214 @@
+'use client';
+
+import { useState, FormEvent, SyntheticEvent } from 'react';
+import { AccountRecord, VideoItem } from '@/lib/rekap-utils';
+
+interface VideoSearchPanelProps {
+  connectedAccounts: AccountRecord[];
+  searching: boolean;
+  onSearchResults: (videos: VideoItem[], mode: 'replace' | 'append', note?: string) => void;
+  onSearchStart: () => void;
+  onSearchError: (message: string) => void;
+}
+
+export function VideoSearchPanel({
+  connectedAccounts,
+  searching,
+  onSearchResults,
+  onSearchStart,
+  onSearchError,
+}: VideoSearchPanelProps) {
+  const [selectedAccountId, setSelectedAccountId] = useState<string>('');
+  const [keyword, setKeyword] = useState('');
+  const [directUrl, setDirectUrl] = useState('');
+  const [addingDirect, setAddingDirect] = useState(false);
+
+  const effectiveAccountId =
+    selectedAccountId && connectedAccounts.some((a) => String(a.id) === selectedAccountId)
+      ? selectedAccountId
+      : connectedAccounts[0]
+      ? String(connectedAccounts[0].id)
+      : '';
+
+  async function handleAccountSearch(e?: FormEvent | SyntheticEvent) {
+    e?.preventDefault();
+    if (!effectiveAccountId) {
+      onSearchError('Hubungkan minimal satu akun terlebih dahulu untuk mencari video.');
+      return;
+    }
+
+    const selectedAccount = connectedAccounts.find(
+      (a) => String(a.id) === effectiveAccountId
+    );
+
+    onSearchStart();
+    try {
+      const res = await fetch('/api/videos/search', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          accountId: Number(effectiveAccountId),
+          platform: selectedAccount?.platform,
+          username: selectedAccount?.username,
+          keyword: keyword.trim(),
+        }),
+      });
+      const data = (await res.json()) as {
+        videos?: VideoItem[];
+        note?: string;
+        error?: string;
+      };
+
+      if (!res.ok || data.error) {
+        onSearchError(data.error || 'Gagal mencari video.');
+        return;
+      }
+
+      onSearchResults(data.videos ?? [], 'replace', data.note);
+    } catch {
+      onSearchError('Gagal menghubungi server saat mencari video.');
+    }
+  }
+
+  async function handleDirectUrlSubmit(e?: FormEvent | SyntheticEvent) {
+    e?.preventDefault();
+    if (!directUrl.trim()) {
+      onSearchError('Tempelkan link video YouTube, TikTok, Instagram, atau Facebook.');
+      return;
+    }
+
+    setAddingDirect(true);
+    try {
+      const res = await fetch('/api/videos/search', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          directUrl: directUrl.trim(),
+        }),
+      });
+      const data = (await res.json()) as {
+        videos?: VideoItem[];
+        note?: string;
+        error?: string;
+      };
+
+      if (!res.ok || data.error) {
+        onSearchError(data.error || 'Gagal mengambil data dari link video.');
+        return;
+      }
+
+      setDirectUrl('');
+      onSearchResults(data.videos ?? [], 'append', data.note);
+    } catch {
+      onSearchError('Terjadi gangguan saat membaca link video.');
+    } finally {
+      setAddingDirect(false);
+    }
+  }
+
+  return (
+    <section id="pencarian" className="scroll-mt-24">
+      <div className="neu-extruded rounded-2xl p-6 md:p-8">
+        <h2 className="text-xl font-bold text-[#0B162C]">
+          Pencarian &amp; Filter Video
+        </h2>
+        <p className="mt-1.5 text-sm text-[#0B162C]/70">
+          Ambil daftar video terbaru dari akun terhubung dan saring berdasarkan hashtag atau kata kunci deskripsi.
+        </p>
+
+        <form
+          onSubmit={handleAccountSearch}
+          className="mt-5 grid grid-cols-1 md:grid-cols-12 gap-4 items-end"
+        >
+          <div className="md:col-span-4">
+            <label
+              htmlFor="search-account"
+              className="block text-xs font-semibold text-[#0B162C] mb-2"
+            >
+              Pilih Akun Terhubung
+            </label>
+            <select
+              id="search-account"
+              value={effectiveAccountId}
+              onChange={(e) => setSelectedAccountId(e.target.value)}
+              disabled={connectedAccounts.length === 0}
+              className="neu-inset w-full h-11 px-3.5 rounded-xl text-sm font-medium text-[#0B162C] disabled:opacity-60 focus:outline-2 focus:outline-[#1F54DE]"
+            >
+              {connectedAccounts.length === 0 ? (
+                <option value="">Belum ada akun terhubung</option>
+              ) : (
+                connectedAccounts.map((acc) => (
+                  <option key={acc.id} value={acc.id}>
+                    {acc.platform} · {acc.username}
+                  </option>
+                ))
+              )}
+            </select>
+          </div>
+
+          <div className="md:col-span-5">
+            <label
+              htmlFor="search-keyword"
+              className="block text-xs font-semibold text-[#0B162C] mb-2"
+            >
+              Hashtag atau Kata Kunci Deskripsi (Opsional)
+            </label>
+            <input
+              id="search-keyword"
+              type="text"
+              value={keyword}
+              onChange={(e) => setKeyword(e.target.value)}
+              placeholder="Contoh: #promo, review produk, atau kosongkan"
+              className="neu-inset w-full h-11 px-4 rounded-xl text-sm text-[#0B162C] placeholder:text-[#0B162C]/40 focus:outline-2 focus:outline-[#1F54DE]"
+            />
+          </div>
+
+          <div className="md:col-span-3">
+            <button
+              type="button"
+              onClick={handleAccountSearch}
+              disabled={searching || connectedAccounts.length === 0}
+              className="neu-btn-primary w-full h-11 px-5 rounded-xl text-sm font-semibold whitespace-nowrap disabled:opacity-55 cursor-pointer"
+            >
+              {searching ? 'Mencari Video...' : 'Cari Video'}
+            </button>
+          </div>
+        </form>
+
+        {/* Direct Video URL fallback */}
+        <div className="mt-6 pt-5 border-t border-[#D1D9E6]/70">
+          <form
+            onSubmit={handleDirectUrlSubmit}
+            className="flex flex-col sm:flex-row sm:items-end gap-3"
+          >
+            <div className="flex-1 min-w-0">
+              <label
+                htmlFor="direct-video-url"
+                className="block text-xs font-semibold text-[#0B162C] mb-2"
+              >
+                Tambah via Link Video (Alternatif jika profil dibatasi platform)
+              </label>
+              <input
+                id="direct-video-url"
+                type="url"
+                value={directUrl}
+                onChange={(e) => setDirectUrl(e.target.value)}
+                placeholder="Tempel link video YouTube, TikTok, Instagram Reels, atau Facebook"
+                className="neu-inset w-full h-10 px-4 rounded-xl text-sm text-[#0B162C] placeholder:text-[#0B162C]/40 focus:outline-2 focus:outline-[#1F54DE]"
+              />
+            </div>
+
+            <button
+              type="button"
+              onClick={handleDirectUrlSubmit}
+              disabled={addingDirect}
+              className="neu-btn-secondary h-10 px-5 rounded-xl text-sm font-semibold whitespace-nowrap shrink-0 disabled:opacity-55 cursor-pointer"
+            >
+              {addingDirect ? 'Menarik Data...' : 'Tambah Video'}
+            </button>
+          </form>
+        </div>
+      </div>
+    </section>
+  );
+}

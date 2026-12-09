@@ -1,0 +1,65 @@
+@import "tailwindcss";
+
+:root {
+  --bg-canvas: #F4F6FA;
+  --ink-navy: #0B162C;
+  --accent-blue: #1F54DE;
+  --shadow-dark: #D1D9E6;
+  --shadow-light: #FFFFFF;
+}
+
+html {
+  scroll-behavior: smooth;
+}
+
+body {
+  background-color: #F4F6FA;
+  color: #0B162C;
+  font-family: var(--font-sans), system-ui, -apple-system, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+.neu-extruded {
+  background-color: #F4F6FA;
+  box-shadow: 8px 8px 16px #D1D9E6, -8px -8px 16px #FFFFFF;
+}
+
+.neu-extruded-sm {
+  background-color: #F4F6FA;
+  box-shadow: 5px 5px 10px #D1D9E6, -5px -5px 10px #FFFFFF;
+}
+
+.neu-inset {
+  background-color: #F4F6FA;
+  box-shadow: inset 4px 4px 8px #D1D9E6, inset -4px -4px 8px #FFFFFF;
+}
+
+.neu-btn-secondary {
+  background-color: #F4F6FA;
+  color: #0B162C;
+  box-shadow: 4px 4px 8px #D1D9E6, -4px -4px 8px #FFFFFF;
+  transition: box-shadow 180ms cubic-bezier(0.16, 1, 0.3, 1), transform 180ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.neu-btn-secondary:hover:not(:disabled) {
+  box-shadow: 2px 2px 5px #D1D9E6, -2px -2px 5px #FFFFFF;
+}
+
+.neu-btn-secondary:active:not(:disabled) {
+  box-shadow: inset 3px 3px 6px #D1D9E6, inset -3px -3px 6px #FFFFFF;
+}
+
+.neu-btn-primary {
+  background-color: #1F54DE;
+  color: #FFFFFF;
+  box-shadow: 6px 6px 12px #C3CEE0, -4px -4px 10px #FFFFFF;
+  transition: background-color 180ms cubic-bezier(0.16, 1, 0.3, 1), transform 180ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.neu-btn-primary:hover:not(:disabled) {
+  background-color: #1947C2;
+}
+
+.neu-btn-primary:active:not(:disabled) {
+  transform: translateY(1px);
+}

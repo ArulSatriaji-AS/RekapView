@@ -1,0 +1,520 @@
+'use client';
+
+import { useCallback, useEffect, useState } from 'react';
+import {
+  AccountRecord,
+  EnvStatus,
+  ExportVideoPayload,
+  VideoItem,
+  VideoStatus,
+} from '@/lib/rekap-utils';
+import { Sidebar, SidebarTab } from './Sidebar';
+import { AccountManager } from './AccountManager';
+import { VideoSearchPanel } from './VideoSearchPanel';
+import { VideoResultsTable } from './VideoResultsTable';
+
+const CONNECTED_STORAGE_KEY = 'rekapview_connected_accounts';
+
+interface RekapDashboardProps {
+  initialEnvStatus?: EnvStatus;
+}
+
+function mergeConnectedAccounts(
+  dbAccounts: AccountRecord[],
+  localAccounts: AccountRecord[]
+): AccountRecord[] {
+  const map = new Map<string, AccountRecord>();
+  for (const acc of localAccounts) {
+    if (acc.status === 'connected') {
+      map.set(`${acc.platform}:${acc.username.toLowerCase()}`, acc);
+    }
+  }
+  for (const acc of dbAccounts) {
+    if (acc.status === 'connected') {
+      map.set(`${acc.platform}:${acc.username.toLowerCase()}`, acc);
+    }
+  }
+  return Array.from(map.values());
+}
+
+export function RekapDashboard({ initialEnvStatus }: RekapDashboardProps) {
+  const [envStatus, setEnvStatus] = useState<EnvStatus>(
+    initialEnvStatus ?? { tursoConfigured: false, youtubeConfigured: false }
+  );
+  const [envStatusLoaded, setEnvStatusLoaded] = useState(Boolean(initialEnvStatus));
+  const [connectedAccounts, setConnectedAccounts] = useState<AccountRecord[]>([]);
+
+  const [activeTab, setActiveTab] = useState<SidebarTab>('koneksi');
+  const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
+  const [checkingStatus, setCheckingStatus] = useState(false);
+
+  const [videos, setVideos] = useState<VideoItem[]>([]);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [searching, setSearching] = useState(false);
+  const [exportingType, setExportingType] = useState<'xlsx' | 'pdf' | null>(null);
+  const [statusMessage, setStatusMessage] = useState<{
+    type: 'info' | 'error' | 'success';
+    text: string;
+  } | null>(null);
+
+  function readLocalConnected(): AccountRecord[] {
+    try {
+      const raw = window.localStorage.getItem(CONNECTED_STORAGE_KEY);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw) as AccountRecord[];
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  }
+
+  function writeLocalConnected(list: AccountRecord[]) {
+    try {
+      window.localStorage.setItem(CONNECTED_STORAGE_KEY, JSON.stringify(list));
+    } catch {
+      // ignore storage errors
+    }
+  }
+
+  const refreshEnvStatus = useCallback(async () => {
+    setCheckingStatus(true);
+    try {
+      const statusRes = await fetch('/api/status', { cache: 'no-store' });
+      if (statusRes.ok) {
+        const statusData = (await statusRes.json()) as EnvStatus;
+        setEnvStatus({
+          tursoConfigured: Boolean(statusData.tursoConfigured),
+          youtubeConfigured: Boolean(statusData.youtubeConfigured),
+        });
+      }
+    } catch {
+      // keep existing status
+    } finally {
+      setCheckingStatus(false);
+    }
+  }, []);
+
+  const loadAccounts = useCallback(async () => {
+    const localConnected = readLocalConnected();
+    if (localConnected.length > 0) {
+      setConnectedAccounts(localConnected);
+    }
+
+    try {
+      const [accRes, statusRes] = await Promise.all([
+        fetch('/api/accounts', { cache: 'no-store' }),
+        fetch('/api/status', { cache: 'no-store' }),
+      ]);
+
+      if (accRes.ok) {
+        const data = (await accRes.json()) as { accounts?: AccountRecord[] };
+        const merged = mergeConnectedAccounts(data.accounts ?? [], localConnected);
+        setConnectedAccounts(merged);
+        writeLocalConnected(merged);
+      }
+
+      if (statusRes.ok) {
+        const statusData = (await statusRes.json()) as EnvStatus;
+        setEnvStatus({
+          tursoConfigured: Boolean(statusData.tursoConfigured),
+          youtubeConfigured: Boolean(statusData.youtubeConfigured),
+        });
+        setEnvStatusLoaded(true);
+      }
+    } catch {
+      setEnvStatusLoaded(true);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadAccounts();
+  }, [loadAccounts]);
+
+  function handleAccountConnected(account: AccountRecord) {
+    setConnectedAccounts((prev) => {
+      const merged = mergeConnectedAccounts([account], prev);
+      writeLocalConnected(merged);
+      return merged;
+    });
+  }
+
+  function handleAccountDeleted(accountId: number) {
+    setConnectedAccounts((prev) => {
+      const next = prev.filter((a) => a.id !== accountId);
+      writeLocalConnected(next);
+      return next;
+    });
+  }
+
+  function handleSearchStart() {
+    setSearching(true);
+    setStatusMessage(null);
+  }
+
+  function handleSearchError(message: string) {
+    setSearching(false);
+    setStatusMessage({ type: 'error', text: message });
+  }
+
+  function handleSearchResults(
+    incoming: VideoItem[],
+    mode: 'replace' | 'append',
+    note?: string
+  ) {
+    setSearching(false);
+    if (mode === 'replace') {
+      setVideos(incoming);
+      setSelectedIds(new Set());
+    } else {
+      setVideos((prev) => {
+        const existingMap = new Map(prev.map((v) => [v.video_id, v]));
+        for (const item of incoming) {
+          existingMap.set(item.video_id, item);
+        }
+        return Array.from(existingMap.values());
+      });
+    }
+
+    if (note) {
+      setStatusMessage({ type: 'info', text: note });
+    } else if (incoming.length === 0 && mode === 'replace') {
+      setStatusMessage({
+        type: 'info',
+        text: 'Tidak ada video yang sesuai dengan filter pencarian.',
+      });
+    } else {
+      setStatusMessage(null);
+    }
+  }
+
+  function handleToggleSelect(videoId: string) {
+    const target = videos.find((v) => v.video_id === videoId);
+    if (!target || target.isLocked) return;
+
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(videoId)) next.delete(videoId);
+      else next.add(videoId);
+      return next;
+    });
+  }
+
+  function handleToggleSelectAll() {
+    const unlocked = videos.filter((v) => !v.isLocked);
+    if (unlocked.length === 0) return;
+    const allSelected = unlocked.every((v) => selectedIds.has(v.video_id));
+
+    if (allSelected) {
+      setSelectedIds(new Set());
+    } else {
+      setSelectedIds(new Set(unlocked.map((v) => v.video_id)));
+    }
+  }
+
+  function handleUpdateVideoField(
+    videoId: string,
+    field: 'talent' | 'status',
+    value: string
+  ) {
+    setVideos((prev) =>
+      prev.map((v) => {
+        if (v.video_id !== videoId || v.isLocked) return v;
+        if (field === 'talent') {
+          return { ...v, talent: value };
+        }
+        return {
+          ...v,
+          status: (value === 'Selesai' ? 'Selesai' : 'Tayang') as VideoStatus,
+        };
+      })
+    );
+  }
+
+  function getSelectedPayloads(): ExportVideoPayload[] {
+    return videos
+      .filter((v) => !v.isLocked && selectedIds.has(v.video_id))
+      .map((v) => ({
+        video_id: v.video_id,
+        platform: v.platform,
+        date: v.date,
+        url: v.url,
+        talent: v.talent,
+        views: v.views,
+        caption: v.caption,
+        status: v.status,
+      }));
+  }
+
+  function lockExportedVideosInUi(lockedIds: string[]) {
+    const lockedSet = new Set(lockedIds);
+    setVideos((prev) =>
+      prev.map((v) => (lockedSet.has(v.video_id) ? { ...v, isLocked: true } : v))
+    );
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      for (const id of lockedIds) next.delete(id);
+      return next;
+    });
+  }
+
+  async function handleExportExcel() {
+    const payload = getSelectedPayloads();
+    if (payload.length === 0) return;
+
+    setExportingType('xlsx');
+    setStatusMessage(null);
+    try {
+      const res = await fetch('/api/videos/export', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ videos: payload, format: 'xlsx' }),
+      });
+
+      if (!res.ok) {
+        const errData = (await res.json().catch(() => ({}))) as { error?: string };
+        setStatusMessage({
+          type: 'error',
+          text: errData.error || 'Gagal mengekspor Excel.',
+        });
+        return;
+      }
+
+      const blob = await res.blob();
+      const downloadUrl = URL.createObjectURL(blob);
+      const anchor = document.createElement('a');
+      const today = new Date().toISOString().slice(0, 10);
+      anchor.href = downloadUrl;
+      anchor.download = `RekapView-${today}.xlsx`;
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      URL.revokeObjectURL(downloadUrl);
+
+      lockExportedVideosInUi(payload.map((p) => p.video_id));
+      setStatusMessage({
+        type: 'success',
+        text: `${payload.length} video berhasil diekspor ke Excel dan dikunci agar tidak terduplikasi.`,
+      });
+    } catch {
+      setStatusMessage({
+        type: 'error',
+        text: 'Gagal mengunduh file Excel.',
+      });
+    } finally {
+      setExportingType(null);
+    }
+  }
+
+  async function handleExportPdf() {
+    const payload = getSelectedPayloads();
+    if (payload.length === 0) return;
+
+    setExportingType('pdf');
+    setStatusMessage(null);
+    try {
+      const res = await fetch('/api/videos/export', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ videos: payload, format: 'json' }),
+      });
+
+      const data = (await res.json()) as {
+        success?: boolean;
+        lockedVideoIds?: string[];
+        error?: string;
+      };
+
+      if (!res.ok || !data.success) {
+        setStatusMessage({
+          type: 'error',
+          text: data.error || 'Gagal menyimpan data sebelum ekspor PDF.',
+        });
+        return;
+      }
+
+      const { generateRekapPdf } = await import('@/lib/pdf-export');
+      await generateRekapPdf(payload);
+      lockExportedVideosInUi(data.lockedVideoIds ?? payload.map((p) => p.video_id));
+      setStatusMessage({
+        type: 'success',
+        text: `${payload.length} video berhasil diekspor ke PDF dan dikunci agar tidak terduplikasi.`,
+      });
+    } catch {
+      setStatusMessage({
+        type: 'error',
+        text: 'Gagal membuat dokumen PDF.',
+      });
+    } finally {
+      setExportingType(null);
+    }
+  }
+
+  const missingEnvNames: string[] = [];
+  if (!envStatus.tursoConfigured) missingEnvNames.push('TURSO_DATABASE_URL');
+  if (!envStatus.youtubeConfigured) missingEnvNames.push('YOUTUBE_API_KEY');
+
+  const sectionMeta: Record<SidebarTab, { title: string; subtitle: string }> = {
+    koneksi: {
+      title: 'Koneksi Akun',
+      subtitle:
+        'Hubungkan akun media sosial menggunakan kode verifikasi bio sebelum menarik daftar video.',
+    },
+    cari: {
+      title: 'Cari Video',
+      subtitle:
+        'Ambil daftar video terbaru dari akun terhubung, saring berdasarkan hashtag/kata kunci, lalu pilih dan ekspor rekap views.',
+    },
+    status: {
+      title: 'Status API',
+      subtitle:
+        'Pantau status koneksi database Turso dan YouTube Data API v3 pada environment server.',
+    },
+  };
+
+  return (
+    <div className="min-h-screen bg-[#F4F6FA] text-[#0B162C] flex flex-col md:block overflow-x-clip">
+      <Sidebar
+        activeTab={activeTab}
+        isSidebarCollapsed={isSidebarCollapsed}
+        onSelectTab={(tab) => setActiveTab(tab)}
+        onToggleSidebar={() => setIsSidebarCollapsed((prev) => !prev)}
+      />
+
+      <main
+        className={`relative z-10 min-w-0 px-4 sm:px-6 lg:px-10 py-8 transition-all duration-300 ${
+          isSidebarCollapsed ? 'md:ml-[80px]' : 'md:ml-[260px]'
+        }`}
+      >
+        <div className="max-w-6xl mx-auto space-y-6">
+          {/* Missing Environment Variables Notice */}
+          {envStatusLoaded && missingEnvNames.length > 0 && (
+            <div
+              role="status"
+              className="neu-inset rounded-2xl px-5 py-3.5 text-sm text-[#0B162C]"
+            >
+              <span className="font-semibold text-[#1F54DE]">Informasi Pengaturan: </span>
+              Environment Variable{' '}
+              <span className="font-mono font-semibold">
+                {missingEnvNames.join(' & ')}
+              </span>{' '}
+              belum diatur. Lengkapi di pengaturan Vercel/server untuk koneksi Turso dan YouTube Data API penuh.
+            </div>
+          )}
+
+          {/* Active Section Header */}
+          <header className="pt-1">
+            <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-[#0B162C]">
+              {sectionMeta[activeTab].title}
+            </h1>
+            <p className="mt-1.5 text-sm sm:text-base text-[#0B162C]/70 max-w-2xl">
+              {sectionMeta[activeTab].subtitle}
+            </p>
+          </header>
+
+          {/* Active Section Content */}
+          {activeTab === 'koneksi' && (
+            <AccountManager
+              connectedAccounts={connectedAccounts}
+              onAccountConnected={handleAccountConnected}
+              onAccountDeleted={handleAccountDeleted}
+              onRefreshAccounts={loadAccounts}
+            />
+          )}
+
+          {activeTab === 'cari' && (
+            <div className="space-y-6">
+              <VideoSearchPanel
+                connectedAccounts={connectedAccounts}
+                searching={searching}
+                onSearchStart={handleSearchStart}
+                onSearchError={handleSearchError}
+                onSearchResults={handleSearchResults}
+              />
+              <VideoResultsTable
+                videos={videos}
+                selectedIds={selectedIds}
+                searching={searching}
+                exportingType={exportingType}
+                statusMessage={statusMessage}
+                onToggleSelect={handleToggleSelect}
+                onToggleSelectAll={handleToggleSelectAll}
+                onUpdateVideoField={handleUpdateVideoField}
+                onExportExcel={handleExportExcel}
+                onExportPdf={handleExportPdf}
+              />
+            </div>
+          )}
+
+          {activeTab === 'status' && (
+            <section
+              aria-label="Status Koneksi API"
+              className="neu-extruded rounded-2xl p-6 md:p-8 space-y-6"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h2 className="text-xl font-bold text-[#0B162C]">
+                    Status Koneksi API &amp; Database
+                  </h2>
+                  <p className="text-sm text-[#0B162C]/70 mt-1">
+                    Pemeriksaan konfigurasi Environment Variables pada server secara langsung.
+                  </p>
+                </div>
+
+                <button
+                  type="button"
+                  disabled={checkingStatus}
+                  onClick={refreshEnvStatus}
+                  className="neu-btn-primary px-5 py-2.5 rounded-xl text-sm font-semibold cursor-pointer disabled:opacity-50"
+                >
+                  {checkingStatus ? 'Memeriksa...' : 'Periksa Ulang'}
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
+                <div className="neu-inset rounded-2xl p-5 flex items-center justify-between gap-4">
+                  <div>
+                    <p className="text-sm font-bold text-[#0B162C]">
+                      Database Turso
+                    </p>
+                    <p className="text-xs font-mono text-[#0B162C]/65 mt-1">
+                      TURSO_DATABASE_URL
+                    </p>
+                  </div>
+                  <span
+                    className={`px-3 py-1 rounded-lg text-xs font-semibold ${
+                      envStatus.tursoConfigured
+                        ? 'bg-[#1F54DE] text-white'
+                        : 'bg-[#E4E9F2] text-[#0B162C]'
+                    }`}
+                  >
+                    {envStatus.tursoConfigured ? 'Aktif' : 'Belum Diatur'}
+                  </span>
+                </div>
+
+                <div className="neu-inset rounded-2xl p-5 flex items-center justify-between gap-4">
+                  <div>
+                    <p className="text-sm font-bold text-[#0B162C]">
+                      YouTube Data API v3
+                    </p>
+                    <p className="text-xs font-mono text-[#0B162C]/65 mt-1">
+                      YOUTUBE_API_KEY
+                    </p>
+                  </div>
+                  <span
+                    className={`px-3 py-1 rounded-lg text-xs font-semibold ${
+                      envStatus.youtubeConfigured
+                        ? 'bg-[#1F54DE] text-white'
+                        : 'bg-[#E4E9F2] text-[#0B162C]'
+                    }`}
+                  >
+                    {envStatus.youtubeConfigured ? 'Aktif' : 'Belum Diatur'}
+                  </span>
+                </div>
+              </div>
+            </section>
+          )}
+        </div>
+      </main>
+    </div>
+  );
+}
