@@ -1,10 +1,11 @@
 import {
+  MAX_VIDEO_RESULTS,
   Platform,
   VideoItem,
   buildProfileUrl,
   formatDateYmd,
   isAllowedSocialUrl,
-  matchesKeywordFilter,
+  matchesVideoFilters,
 } from './rekap-utils';
 import {
   checkBioContainsCode,
@@ -143,7 +144,8 @@ export async function verifyProfileBioCode(
 
 async function fetchYouTubeVideosViaApi(
   username: string,
-  keyword?: string
+  keyword?: string,
+  tagAccount?: string
 ): Promise<{ videos: VideoItem[]; note?: string }> {
   const apiKey = process.env.YOUTUBE_API_KEY?.trim();
   if (!apiKey) {
@@ -207,11 +209,11 @@ async function fetchYouTubeVideosViaApi(
     };
   }
 
-  // 2. Fetch latest videos from uploads playlist
+  // 2. Fetch latest up to 50 videos from uploads playlist
   const playlistRes = await fetch(
     `https://www.googleapis.com/youtube/v3/playlistItems?part=snippet&playlistId=${encodeURIComponent(
       uploadsPlaylistId
-    )}&maxResults=25&key=${keyParam}`,
+    )}&maxResults=${MAX_VIDEO_RESULTS}&key=${keyParam}`,
     { signal: AbortSignal.timeout(8000) }
   );
 
@@ -236,13 +238,14 @@ async function fetchYouTubeVideosViaApi(
   const rawItems = playlistData.items ?? [];
   const videoIds = rawItems
     .map((item) => item.snippet?.resourceId?.videoId)
-    .filter((id): id is string => Boolean(id));
+    .filter((id): id is string => Boolean(id))
+    .slice(0, MAX_VIDEO_RESULTS);
 
   if (videoIds.length === 0) {
     return { videos: [] };
   }
 
-  // 3. Fetch full snippet + statistics (viewCount)
+  // 3. Fetch full snippet + statistics (viewCount) for up to 50 video IDs
   const videosRes = await fetch(
     `https://www.googleapis.com/youtube/v3/videos?part=snippet,statistics&id=${encodeURIComponent(
       videoIds.join(',')
@@ -263,6 +266,8 @@ async function fetchYouTubeVideosViaApi(
       snippet?: {
         title?: string;
         description?: string;
+        channelTitle?: string;
+        tags?: string[];
         publishedAt?: string;
       };
       statistics?: {
@@ -277,9 +282,11 @@ async function fetchYouTubeVideosViaApi(
     if (!id) continue;
     const title = item.snippet?.title ?? '';
     const desc = item.snippet?.description ?? '';
-    const combinedText = `${title} ${desc}`.trim();
+    const tags = Array.isArray(item.snippet?.tags) ? item.snippet!.tags.join(' ') : '';
+    const channelTitle = item.snippet?.channelTitle ?? '';
+    const combinedText = `${title} ${desc} ${tags} ${channelTitle}`.trim();
 
-    if (!matchesKeywordFilter(combinedText, keyword)) continue;
+    if (!matchesVideoFilters(combinedText, keyword, tagAccount)) continue;
 
     results.push({
       video_id: id,
@@ -294,18 +301,19 @@ async function fetchYouTubeVideosViaApi(
     });
   }
 
-  return { videos: results };
+  return { videos: results.slice(0, MAX_VIDEO_RESULTS) };
 }
 
 export async function searchAccountVideos(
   platform: Platform,
   username: string,
-  keyword?: string
+  keyword?: string,
+  tagAccount?: string
 ): Promise<{ videos: VideoItem[]; note?: string }> {
   if (platform === 'YouTube') {
     if (process.env.YOUTUBE_API_KEY?.trim()) {
       try {
-        return await fetchYouTubeVideosViaApi(username, keyword);
+        return await fetchYouTubeVideosViaApi(username, keyword, tagAccount);
       } catch {
         // Fallback to HTML parser below
       }
@@ -322,7 +330,10 @@ export async function searchAccountVideos(
           note: 'YOUTUBE_API_KEY belum diatur dan halaman channel tidak dapat diakses. Gunakan input Tambah via Link Video di bawah.',
         };
       }
-      const videos = extractYouTubeVideosFromHtml(text, keyword);
+      const videos = extractYouTubeVideosFromHtml(text, keyword, tagAccount).slice(
+        0,
+        MAX_VIDEO_RESULTS
+      );
       return {
         videos,
         note:
@@ -352,19 +363,22 @@ export async function searchAccountVideos(
 
     let videos: VideoItem[] = [];
     if (platform === 'TikTok') {
-      videos = extractTikTokVideosFromHtml(text, username, keyword);
+      videos = extractTikTokVideosFromHtml(text, username, keyword, tagAccount);
     } else if (platform === 'Instagram') {
-      videos = extractInstagramVideosFromHtml(text, username, keyword);
+      videos = extractInstagramVideosFromHtml(text, username, keyword, tagAccount);
     } else if (platform === 'Facebook') {
-      videos = extractFacebookVideosFromHtml(text, username, keyword);
+      videos = extractFacebookVideosFromHtml(text, username, keyword, tagAccount);
     }
 
+    videos = videos.slice(0, MAX_VIDEO_RESULTS);
+
+    const filterNote = [keyword, tagAccount].filter(Boolean).join(' & ');
     return {
       videos,
       note:
         videos.length === 0
           ? `Belum ada video ${platform} yang terbaca dari profil publik${
-              keyword ? ` untuk kata kunci "${keyword}"` : ''
+              filterNote ? ` untuk filter "${filterNote}"` : ''
             }. Gunakan "Tambah via Link Video" di bawah jika platform membatasi scraping profil.`
           : undefined,
     };

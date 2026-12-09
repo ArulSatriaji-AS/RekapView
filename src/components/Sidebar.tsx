@@ -2,20 +2,26 @@
 
 import {
   Activity,
+  LogOut,
   PanelLeftClose,
   PanelLeftOpen,
   Search,
   UserCheck,
 } from 'lucide-react';
 import { RekapLogoIcon } from './RekapLogo';
+import type { AuthUser } from './AuthModal';
 
 export type SidebarTab = 'koneksi' | 'cari' | 'status';
 
 interface SidebarProps {
   activeTab: SidebarTab;
   isSidebarCollapsed: boolean;
+  currentUser: AuthUser | null;
   onSelectTab: (tab: SidebarTab) => void;
   onToggleSidebar: () => void;
+  onGoLanding: () => void;
+  onOpenAuth: () => void;
+  onLogout: () => void;
 }
 
 const MENU_ITEMS: Array<{
@@ -30,8 +36,12 @@ const MENU_ITEMS: Array<{
 export function Sidebar({
   activeTab,
   isSidebarCollapsed,
+  currentUser,
   onSelectTab,
   onToggleSidebar,
+  onGoLanding,
+  onOpenAuth,
+  onLogout,
 }: SidebarProps) {
   return (
     <>
@@ -39,13 +49,11 @@ export function Sidebar({
       <div className="md:hidden sticky top-0 z-40 relative bg-[#0B162C] text-white px-4 h-14 flex items-center justify-between border-b border-slate-800">
         <button
           type="button"
-          onClick={onToggleSidebar}
-          aria-label={isSidebarCollapsed ? 'Buka menu navigasi' : 'Tutup menu navigasi'}
+          onClick={onGoLanding}
+          aria-label="Kembali ke Landing Page RekapView"
           className="relative z-40 inline-flex items-center gap-2.5 text-left cursor-pointer"
         >
-          <span className="w-8 h-8 rounded-lg bg-[#F4F6FA] flex items-center justify-center shrink-0">
-            <RekapLogoIcon className="h-5 w-auto" />
-          </span>
+          <RekapLogoIcon theme="dark" className="h-6 w-auto" />
           <span className="font-bold tracking-tight text-lg text-white">
             RekapView
           </span>
@@ -75,28 +83,45 @@ export function Sidebar({
         }`}
       >
         <div>
-          {/* Top Brand + Toggle */}
+          {/* Top Brand (no background box) + Toggle */}
           <div
-            className={`px-4 pt-5 pb-5 border-b border-slate-800/80 flex items-center ${
-              isSidebarCollapsed ? 'justify-center' : 'justify-between gap-2'
+            className={`px-4 pt-5 pb-5 border-b border-slate-800/80 ${
+              isSidebarCollapsed
+                ? 'flex flex-col items-center gap-3'
+                : 'flex items-center justify-between gap-2'
             }`}
           >
             {isSidebarCollapsed ? (
-              <button
-                type="button"
-                onClick={onToggleSidebar}
-                title="Buka Sidebar"
-                aria-label="Buka Sidebar"
-                className="relative z-40 w-12 h-12 rounded-xl bg-[#F4F6FA] hover:bg-white flex items-center justify-center transition-colors shadow-sm cursor-pointer"
-              >
-                <RekapLogoIcon className="h-6 w-auto" />
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={onGoLanding}
+                  title="Kembali ke Landing Page"
+                  aria-label="Kembali ke Landing Page"
+                  className="relative z-40 p-1.5 flex items-center justify-center transition-opacity hover:opacity-85 cursor-pointer"
+                >
+                  <RekapLogoIcon theme="dark" className="h-6 w-auto" />
+                </button>
+                <button
+                  type="button"
+                  onClick={onToggleSidebar}
+                  title="Buka Sidebar"
+                  aria-label="Buka Sidebar"
+                  className="relative z-40 w-10 h-9 rounded-lg bg-[#11213E] text-slate-300 hover:text-white hover:bg-[#172B50] flex items-center justify-center transition-colors cursor-pointer"
+                >
+                  <PanelLeftOpen className="w-4 h-4" />
+                </button>
+              </>
             ) : (
               <>
-                <div className="flex items-center gap-3 min-w-0">
-                  <div className="w-10 h-10 rounded-xl bg-[#F4F6FA] flex items-center justify-center shrink-0 shadow-sm">
-                    <RekapLogoIcon className="h-6 w-auto" />
-                  </div>
+                <button
+                  type="button"
+                  onClick={onGoLanding}
+                  title="Kembali ke Landing Page"
+                  aria-label="Kembali ke Landing Page"
+                  className="relative z-40 flex items-center gap-3 min-w-0 text-left hover:opacity-90 transition-opacity cursor-pointer"
+                >
+                  <RekapLogoIcon theme="dark" className="h-7 w-auto" />
                   <div className="min-w-0">
                     <p className="font-bold tracking-tight text-lg text-white leading-tight truncate">
                       RekapView
@@ -105,7 +130,7 @@ export function Sidebar({
                       Rekap Laporan Konten
                     </p>
                   </div>
-                </div>
+                </button>
 
                 <button
                   type="button"
@@ -154,8 +179,8 @@ export function Sidebar({
           </nav>
         </div>
 
-        {/* Bottom Status API Menu Item */}
-        <div className="p-3 pb-16 md:pb-16 border-t border-slate-800">
+        {/* Bottom Status API + User Session / Logout */}
+        <div className="p-3 pb-16 md:pb-16 border-t border-slate-800 space-y-2.5">
           <button
             type="button"
             onClick={() => onSelectTab('status')}
@@ -177,6 +202,48 @@ export function Sidebar({
               <span className="whitespace-nowrap">Status API</span>
             )}
           </button>
+
+          {currentUser ? (
+            isSidebarCollapsed ? (
+              <button
+                type="button"
+                onClick={onLogout}
+                title={`Keluar (${currentUser.username})`}
+                aria-label="Keluar"
+                className="relative z-40 w-12 h-12 rounded-xl mx-auto flex items-center justify-center bg-[#101E38] text-[#CBD5E1] hover:bg-[#172B50] hover:text-white transition-colors cursor-pointer"
+              >
+                <LogOut className="w-4 h-4 shrink-0" />
+              </button>
+            ) : (
+              <div className="rounded-xl bg-[#101E38] px-3.5 py-2.5 flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <p className="text-[11px] text-slate-400 leading-tight">
+                    Pengguna
+                  </p>
+                  <p className="text-xs font-semibold text-white truncate">
+                    {currentUser.username}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={onLogout}
+                  className="relative z-40 px-2.5 py-1.5 rounded-lg bg-[#172B50] hover:bg-[#1F54DE] text-xs font-semibold text-white whitespace-nowrap transition-colors cursor-pointer"
+                >
+                  Keluar
+                </button>
+              </div>
+            )
+          ) : (
+            !isSidebarCollapsed && (
+              <button
+                type="button"
+                onClick={onOpenAuth}
+                className="relative z-40 w-full rounded-xl px-4 py-2.5 bg-[#101E38] hover:bg-[#172B50] text-xs font-semibold text-[#CBD5E1] hover:text-white text-center transition-colors cursor-pointer"
+              >
+                Masuk / Daftar
+              </button>
+            )
+          )}
         </div>
       </aside>
     </>

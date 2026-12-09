@@ -1,8 +1,9 @@
 import {
+  MAX_VIDEO_RESULTS,
   Platform,
   VideoItem,
   formatDateYmd,
-  matchesKeywordFilter,
+  matchesVideoFilters,
 } from './rekap-utils';
 
 export function decodeHtmlEntities(input: string): string {
@@ -141,7 +142,11 @@ function makeVideoItem(partial: Partial<VideoItem> & { video_id: string; platfor
   };
 }
 
-export function extractYouTubeVideosFromHtml(html: string, keyword?: string): VideoItem[] {
+export function extractYouTubeVideosFromHtml(
+  html: string,
+  keyword?: string,
+  tagAccount?: string
+): VideoItem[] {
   const results: VideoItem[] = [];
   const seen = new Set<string>();
 
@@ -149,7 +154,7 @@ export function extractYouTubeVideosFromHtml(html: string, keyword?: string): Vi
   const blockRegex = /"videoRenderer"\s*:\s*\{[\s\S]*?"videoId"\s*:\s*"([A-Za-z0-9_-]{6,20})"[\s\S]*?(?="videoRenderer"|"gridVideoRenderer"|"continuationItemRenderer"|$)/g;
   let match: RegExpExecArray | null;
 
-  while ((match = blockRegex.exec(html)) !== null && results.length < 30) {
+  while ((match = blockRegex.exec(html)) !== null && results.length < MAX_VIDEO_RESULTS) {
     const chunk = match[0];
     const videoId = match[1];
     if (seen.has(videoId)) continue;
@@ -159,8 +164,11 @@ export function extractYouTubeVideosFromHtml(html: string, keyword?: string): Vi
       chunk.match(/"title"\s*:\s*\{\s*"runs"\s*:\s*\[\s*\{\s*"text"\s*:\s*"([^"]+)"/) ||
       chunk.match(/"title"\s*:\s*\{\s*"simpleText"\s*:\s*"([^"]+)"/);
     const caption = titleMatch ? decodeHtmlEntities(titleMatch[1]) : `Video YouTube (${videoId})`;
+    const descSnippetMatch = chunk.match(/"descriptionSnippet"[\s\S]{0,400}?"text"\s*:\s*"([^"]+)"/);
+    const extraSearchText = descSnippetMatch ? decodeHtmlEntities(descSnippetMatch[1]) : '';
+    const searchable = `${caption} ${extraSearchText}`.trim();
 
-    if (!matchesKeywordFilter(caption, keyword)) continue;
+    if (!matchesVideoFilters(searchable, keyword, tagAccount)) continue;
 
     const viewMatch = chunk.match(/"viewCountText"\s*:\s*\{\s*"simpleText"\s*:\s*"([^"]+)"/);
     const views = viewMatch ? parseHumanCount(viewMatch[1]) : 0;
@@ -216,7 +224,8 @@ export function parseYouTubeWatchHtml(html: string, url: string): VideoItem {
 export function extractTikTokVideosFromHtml(
   html: string,
   username: string,
-  keyword?: string
+  keyword?: string,
+  tagAccount?: string
 ): VideoItem[] {
   const results: VideoItem[] = [];
   const seen = new Set<string>();
@@ -227,17 +236,21 @@ export function extractTikTokVideosFromHtml(
     /"id"\s*:\s*"(\d{10,25})"[\s\S]{0,1200}?"desc"\s*:\s*"((?:[^"\\]|\\.)*)"[\s\S]{0,1200}?"playCount"\s*:\s*(\d+)/g;
   let match: RegExpExecArray | null;
 
-  while ((match = itemRegex.exec(html)) !== null && results.length < 30) {
+  while ((match = itemRegex.exec(html)) !== null && results.length < MAX_VIDEO_RESULTS) {
     const rawId = match[1];
     const videoId = `tt_${rawId}`;
     if (seen.has(videoId)) continue;
     seen.add(videoId);
 
     const caption = decodeHtmlEntities(match[2]) || `Video TikTok @${cleanHandle}`;
-    if (!matchesKeywordFilter(caption, keyword)) continue;
+    const snippet = html.slice(Math.max(0, match.index - 400), match.index + 800);
+    const mentionMatches = Array.from(snippet.matchAll(/"uniqueId"\s*:\s*"([^"]+)"/g))
+      .map((m) => `@${m[1].replace(/^@+/, '')}`)
+      .join(' ');
+    const searchable = `${caption} ${mentionMatches}`.trim();
+    if (!matchesVideoFilters(searchable, keyword, tagAccount)) continue;
 
     const views = parseInt(match[3], 10) || 0;
-    const snippet = html.slice(Math.max(0, match.index - 400), match.index + 800);
     const createMatch = snippet.match(/"createTime"\s*:\s*"?(\d{9,12})"?/);
     const date = createMatch ? formatDateYmd(parseInt(createMatch[1], 10)) : formatDateYmd(null);
 
@@ -287,7 +300,8 @@ export function parseTikTokVideoHtml(html: string, url: string): VideoItem {
 export function extractInstagramVideosFromHtml(
   html: string,
   username: string,
-  keyword?: string
+  keyword?: string,
+  tagAccount?: string
 ): VideoItem[] {
   const results: VideoItem[] = [];
   const seen = new Set<string>();
@@ -297,7 +311,7 @@ export function extractInstagramVideosFromHtml(
     /"shortcode"\s*:\s*"([A-Za-z0-9_-]{5,20})"[\s\S]{0,1500}?(?:"video_view_count"|"play_count")\s*:\s*(\d+)/g;
   let match: RegExpExecArray | null;
 
-  while ((match = shortcodeRegex.exec(html)) !== null && results.length < 30) {
+  while ((match = shortcodeRegex.exec(html)) !== null && results.length < MAX_VIDEO_RESULTS) {
     const shortcode = match[1];
     const videoId = `ig_${shortcode}`;
     if (seen.has(videoId)) continue;
@@ -308,8 +322,12 @@ export function extractInstagramVideosFromHtml(
     const caption = captionMatch
       ? decodeHtmlEntities(captionMatch[1])
       : `Reels Instagram @${cleanHandle}`;
+    const taggedMatches = Array.from(snippet.matchAll(/"username"\s*:\s*"([^"]+)"/g))
+      .map((m) => `@${m[1].replace(/^@+/, '')}`)
+      .join(' ');
+    const searchable = `${caption} ${taggedMatches}`.trim();
 
-    if (!matchesKeywordFilter(caption, keyword)) continue;
+    if (!matchesVideoFilters(searchable, keyword, tagAccount)) continue;
 
     const views = parseInt(match[2], 10) || 0;
     const tsMatch = snippet.match(/"taken_at_timestamp"\s*:\s*(\d{9,12})/);
@@ -358,7 +376,8 @@ export function parseInstagramVideoHtml(html: string, url: string): VideoItem {
 export function extractFacebookVideosFromHtml(
   html: string,
   username: string,
-  keyword?: string
+  keyword?: string,
+  tagAccount?: string
 ): VideoItem[] {
   const results: VideoItem[] = [];
   const seen = new Set<string>();
@@ -368,7 +387,7 @@ export function extractFacebookVideosFromHtml(
     /"video_id"\s*:\s*"(\d{8,22})"[\s\S]{0,1200}?"play_count"\s*:\s*(\d+)/g;
   let match: RegExpExecArray | null;
 
-  while ((match = fbRegex.exec(html)) !== null && results.length < 30) {
+  while ((match = fbRegex.exec(html)) !== null && results.length < MAX_VIDEO_RESULTS) {
     const rawId = match[1];
     const videoId = `fb_${rawId}`;
     if (seen.has(videoId)) continue;
@@ -379,8 +398,12 @@ export function extractFacebookVideosFromHtml(
     const caption = titleMatch
       ? decodeHtmlEntities(titleMatch[1])
       : `Video Facebook ${cleanHandle}`;
+    const mentionMatches = Array.from(snippet.matchAll(/"(?:name|username|id)"\s*:\s*"([^"]+)"/g))
+      .map((m) => `@${m[1].replace(/^@+/, '')}`)
+      .join(' ');
+    const searchable = `${caption} ${mentionMatches}`.trim();
 
-    if (!matchesKeywordFilter(caption, keyword)) continue;
+    if (!matchesVideoFilters(searchable, keyword, tagAccount)) continue;
 
     const views = parseInt(match[2], 10) || 0;
     results.push(

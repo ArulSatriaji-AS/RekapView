@@ -12,8 +12,12 @@ import { Sidebar, SidebarTab } from './Sidebar';
 import { AccountManager } from './AccountManager';
 import { VideoSearchPanel } from './VideoSearchPanel';
 import { VideoResultsTable } from './VideoResultsTable';
+import { LandingPage } from './LandingPage';
+import { AuthModal, AuthUser } from './AuthModal';
 
 const CONNECTED_STORAGE_KEY = 'rekapview_connected_accounts';
+const GUEST_REPORTED_KEY = 'rekapview_guest_reported_videos';
+const PENDING_STORAGE_KEY = 'rekapview_pending_account';
 
 interface RekapDashboardProps {
   initialEnvStatus?: EnvStatus;
@@ -38,11 +42,17 @@ function mergeConnectedAccounts(
 }
 
 export function RekapDashboard({ initialEnvStatus }: RekapDashboardProps) {
+  const [viewMode, setViewMode] = useState<'landing' | 'dashboard'>('landing');
+  const [currentUser, setCurrentUser] = useState<AuthUser | null>(null);
+  const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [authModalMode, setAuthModalMode] = useState<'login' | 'register'>('login');
+
   const [envStatus, setEnvStatus] = useState<EnvStatus>(
     initialEnvStatus ?? { tursoConfigured: false, youtubeConfigured: false }
   );
   const [envStatusLoaded, setEnvStatusLoaded] = useState(Boolean(initialEnvStatus));
   const [connectedAccounts, setConnectedAccounts] = useState<AccountRecord[]>([]);
+  const [guestReported, setGuestReported] = useState<ExportVideoPayload[]>([]);
 
   const [activeTab, setActiveTab] = useState<SidebarTab>('koneksi');
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
@@ -52,6 +62,8 @@ export function RekapDashboard({ initialEnvStatus }: RekapDashboardProps) {
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [searching, setSearching] = useState(false);
   const [exportingType, setExportingType] = useState<'xlsx' | 'pdf' | null>(null);
+  const [resetConfirmOpen, setResetConfirmOpen] = useState(false);
+  const [resettingData, setResettingData] = useState(false);
   const [statusMessage, setStatusMessage] = useState<{
     type: 'info' | 'error' | 'success';
     text: string;
@@ -76,6 +88,25 @@ export function RekapDashboard({ initialEnvStatus }: RekapDashboardProps) {
     }
   }
 
+  function readGuestReported(): ExportVideoPayload[] {
+    try {
+      const raw = window.localStorage.getItem(GUEST_REPORTED_KEY);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw) as ExportVideoPayload[];
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  }
+
+  function writeGuestReported(list: ExportVideoPayload[]) {
+    try {
+      window.localStorage.setItem(GUEST_REPORTED_KEY, JSON.stringify(list));
+    } catch {
+      // ignore storage errors
+    }
+  }
+
   const refreshEnvStatus = useCallback(async () => {
     setCheckingStatus(true);
     try {
@@ -86,54 +117,108 @@ export function RekapDashboard({ initialEnvStatus }: RekapDashboardProps) {
           tursoConfigured: Boolean(statusData.tursoConfigured),
           youtubeConfigured: Boolean(statusData.youtubeConfigured),
         });
+        setEnvStatusLoaded(true);
       }
     } catch {
-      // keep existing status
+      setEnvStatusLoaded(true);
     } finally {
       setCheckingStatus(false);
     }
   }, []);
 
-  const loadAccounts = useCallback(async () => {
-    const localConnected = readLocalConnected();
-    if (localConnected.length > 0) {
+  const loadAccountsForSession = useCallback(async (userOverride?: AuthUser | null) => {
+    const activeUser = userOverride !== undefined ? userOverride : currentUser;
+
+    if (!activeUser) {
+      const localConnected = readLocalConnected();
       setConnectedAccounts(localConnected);
+      setGuestReported(readGuestReported());
+      return;
     }
 
     try {
-      const [accRes, statusRes] = await Promise.all([
-        fetch('/api/accounts', { cache: 'no-store' }),
-        fetch('/api/status', { cache: 'no-store' }),
-      ]);
-
+      const accRes = await fetch('/api/accounts', { cache: 'no-store' });
       if (accRes.ok) {
-        const data = (await accRes.json()) as { accounts?: AccountRecord[] };
-        const merged = mergeConnectedAccounts(data.accounts ?? [], localConnected);
-        setConnectedAccounts(merged);
-        writeLocalConnected(merged);
-      }
-
-      if (statusRes.ok) {
-        const statusData = (await statusRes.json()) as EnvStatus;
-        setEnvStatus({
-          tursoConfigured: Boolean(statusData.tursoConfigured),
-          youtubeConfigured: Boolean(statusData.youtubeConfigured),
-        });
-        setEnvStatusLoaded(true);
+        const data = (await accRes.json()) as {
+          accounts?: AccountRecord[];
+          guest?: boolean;
+        };
+        const connected = (data.accounts ?? []).filter(
+          (a) => a.status === 'connected'
+        );
+        setConnectedAccounts(connected);
       }
     } catch {
-      setEnvStatusLoaded(true);
+      // Keep existing accounts if offline
     }
-  }, []);
+  }, [currentUser]);
 
+  // Initial hydration-safe check of session, status, and guest localStorage
   useEffect(() => {
-    loadAccounts();
-  }, [loadAccounts]);
+    let active = true;
+
+    async function bootstrap() {
+      const localGuestAccounts = readLocalConnected();
+      const localGuestReported = readGuestReported();
+      if (active) {
+        setGuestReported(localGuestReported);
+      }
+
+      try {
+        const [authRes, statusRes] = await Promise.all([
+          fetch('/api/auth', { cache: 'no-store' }),
+          fetch('/api/status', { cache: 'no-store' }),
+        ]);
+
+        if (statusRes.ok && active) {
+          const statusData = (await statusRes.json()) as EnvStatus;
+          setEnvStatus({
+            tursoConfigured: Boolean(statusData.tursoConfigured),
+            youtubeConfigured: Boolean(statusData.youtubeConfigured),
+          });
+          setEnvStatusLoaded(true);
+        }
+
+        if (authRes.ok && active) {
+          const authData = (await authRes.json()) as {
+            authenticated?: boolean;
+            user?: AuthUser | null;
+          };
+
+          if (authData.authenticated && authData.user) {
+            setCurrentUser(authData.user);
+            setViewMode('dashboard');
+            const accRes = await fetch('/api/accounts', { cache: 'no-store' });
+            if (accRes.ok && active) {
+              const accData = (await accRes.json()) as { accounts?: AccountRecord[] };
+              setConnectedAccounts(
+                (accData.accounts ?? []).filter((a) => a.status === 'connected')
+              );
+            }
+            return;
+          }
+        }
+      } catch {
+        if (active) setEnvStatusLoaded(true);
+      }
+
+      if (active) {
+        setConnectedAccounts(localGuestAccounts);
+      }
+    }
+
+    void bootstrap();
+    return () => {
+      active = false;
+    };
+  }, []);
 
   function handleAccountConnected(account: AccountRecord) {
     setConnectedAccounts((prev) => {
       const merged = mergeConnectedAccounts([account], prev);
-      writeLocalConnected(merged);
+      if (!currentUser) {
+        writeLocalConnected(merged);
+      }
       return merged;
     });
   }
@@ -141,9 +226,79 @@ export function RekapDashboard({ initialEnvStatus }: RekapDashboardProps) {
   function handleAccountDeleted(accountId: number) {
     setConnectedAccounts((prev) => {
       const next = prev.filter((a) => a.id !== accountId);
-      writeLocalConnected(next);
+      if (!currentUser) {
+        writeLocalConnected(next);
+      }
       return next;
     });
+  }
+
+  async function handleAuthSuccess(user: AuthUser, syncedCount: number) {
+    setCurrentUser(user);
+    setAuthModalOpen(false);
+    setViewMode('dashboard');
+
+    // Clear temporary guest storage after automatic migration into user's Turso account
+    try {
+      window.localStorage.removeItem(CONNECTED_STORAGE_KEY);
+      window.localStorage.removeItem(GUEST_REPORTED_KEY);
+      window.localStorage.removeItem(PENDING_STORAGE_KEY);
+    } catch {
+      // ignore storage errors
+    }
+    setGuestReported([]);
+
+    await loadAccountsForSession(user);
+
+    if (syncedCount > 0) {
+      setStatusMessage({
+        type: 'success',
+        text: `Selamat datang, ${user.username}! ${syncedCount} akun terhubung dari Mode Tamu otomatis tersimpan ke database.`,
+      });
+    } else {
+      setStatusMessage(null);
+    }
+  }
+
+  async function handleLogout() {
+    try {
+      await fetch('/api/auth', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'RekapView',
+        },
+        body: JSON.stringify({ action: 'logout' }),
+      });
+    } catch {
+      // ignore network error on logout
+    }
+
+    try {
+      window.localStorage.removeItem(PENDING_STORAGE_KEY);
+    } catch {
+      // ignore
+    }
+
+    setCurrentUser(null);
+    setVideos([]);
+    setSelectedIds(new Set());
+    setStatusMessage(null);
+    setActiveTab('koneksi');
+    setConnectedAccounts(readLocalConnected());
+    setGuestReported(readGuestReported());
+    setViewMode('landing');
+  }
+
+  function handleOpenAuth(mode: 'login' | 'register') {
+    setAuthModalMode(mode);
+    setAuthModalOpen(true);
+  }
+
+  function handleEnterGuestMode() {
+    setConnectedAccounts(readLocalConnected());
+    setGuestReported(readGuestReported());
+    setViewMode('dashboard');
   }
 
   function handleSearchStart() {
@@ -245,7 +400,10 @@ export function RekapDashboard({ initialEnvStatus }: RekapDashboardProps) {
       }));
   }
 
-  function lockExportedVideosInUi(lockedIds: string[]) {
+  function lockExportedVideosInUi(
+    lockedIds: string[],
+    exportedPayloads: ExportVideoPayload[]
+  ) {
     const lockedSet = new Set(lockedIds);
     setVideos((prev) =>
       prev.map((v) => (lockedSet.has(v.video_id) ? { ...v, isLocked: true } : v))
@@ -255,6 +413,18 @@ export function RekapDashboard({ initialEnvStatus }: RekapDashboardProps) {
       for (const id of lockedIds) next.delete(id);
       return next;
     });
+
+    if (!currentUser) {
+      setGuestReported((prev) => {
+        const map = new Map(prev.map((p) => [p.video_id, p]));
+        for (const item of exportedPayloads) {
+          map.set(item.video_id, item);
+        }
+        const next = Array.from(map.values());
+        writeGuestReported(next);
+        return next;
+      });
+    }
   }
 
   async function handleExportExcel() {
@@ -266,7 +436,10 @@ export function RekapDashboard({ initialEnvStatus }: RekapDashboardProps) {
     try {
       const res = await fetch('/api/videos/export', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'RekapView',
+        },
         body: JSON.stringify({ videos: payload, format: 'xlsx' }),
       });
 
@@ -290,7 +463,10 @@ export function RekapDashboard({ initialEnvStatus }: RekapDashboardProps) {
       anchor.remove();
       URL.revokeObjectURL(downloadUrl);
 
-      lockExportedVideosInUi(payload.map((p) => p.video_id));
+      lockExportedVideosInUi(
+        payload.map((p) => p.video_id),
+        payload
+      );
       setStatusMessage({
         type: 'success',
         text: `${payload.length} video berhasil diekspor ke Excel dan dikunci agar tidak terduplikasi.`,
@@ -314,7 +490,10 @@ export function RekapDashboard({ initialEnvStatus }: RekapDashboardProps) {
     try {
       const res = await fetch('/api/videos/export', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'RekapView',
+        },
         body: JSON.stringify({ videos: payload, format: 'json' }),
       });
 
@@ -334,7 +513,10 @@ export function RekapDashboard({ initialEnvStatus }: RekapDashboardProps) {
 
       const { generateRekapPdf } = await import('@/lib/pdf-export');
       await generateRekapPdf(payload);
-      lockExportedVideosInUi(data.lockedVideoIds ?? payload.map((p) => p.video_id));
+      lockExportedVideosInUi(
+        data.lockedVideoIds ?? payload.map((p) => p.video_id),
+        payload
+      );
       setStatusMessage({
         type: 'success',
         text: `${payload.length} video berhasil diekspor ke PDF dan dikunci agar tidak terduplikasi.`,
@@ -346,6 +528,56 @@ export function RekapDashboard({ initialEnvStatus }: RekapDashboardProps) {
       });
     } finally {
       setExportingType(null);
+    }
+  }
+
+  async function handleConfirmReset() {
+    setResettingData(true);
+    setStatusMessage(null);
+    try {
+      const res = await fetch('/api/videos/reset', {
+        method: 'DELETE',
+        headers: {
+          'X-Requested-With': 'RekapView',
+        },
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        success?: boolean;
+        message?: string;
+        error?: string;
+      };
+
+      if (!res.ok || !data.success) {
+        setStatusMessage({
+          type: 'error',
+          text: data.error || 'Gagal mereset data testing.',
+        });
+        setResetConfirmOpen(false);
+        return;
+      }
+
+      try {
+        window.localStorage.removeItem(GUEST_REPORTED_KEY);
+      } catch {
+        // ignore storage errors
+      }
+      setGuestReported([]);
+      setVideos((prev) => prev.map((v) => ({ ...v, isLocked: false })));
+      setResetConfirmOpen(false);
+      setStatusMessage({
+        type: 'success',
+        text:
+          data.message ||
+          'Data testing berhasil direset. Semua video kini dapat dicentang kembali.',
+      });
+    } catch {
+      setStatusMessage({
+        type: 'error',
+        text: 'Terjadi gangguan saat mereset data testing.',
+      });
+      setResetConfirmOpen(false);
+    } finally {
+      setResettingData(false);
     }
   }
 
@@ -371,150 +603,275 @@ export function RekapDashboard({ initialEnvStatus }: RekapDashboardProps) {
     },
   };
 
+  const guestLockedIds = guestReported.map((item) => item.video_id);
+
   return (
-    <div className="min-h-screen bg-[#F4F6FA] text-[#0B162C] flex flex-col md:block overflow-x-clip">
-      <Sidebar
-        activeTab={activeTab}
-        isSidebarCollapsed={isSidebarCollapsed}
-        onSelectTab={(tab) => setActiveTab(tab)}
-        onToggleSidebar={() => setIsSidebarCollapsed((prev) => !prev)}
+    <>
+      {viewMode === 'landing' ? (
+        <LandingPage
+          currentUser={currentUser}
+          onEnterGuestMode={handleEnterGuestMode}
+          onEnterDashboard={() => setViewMode('dashboard')}
+          onOpenAuth={handleOpenAuth}
+          onLogout={handleLogout}
+        />
+      ) : (
+        <div className="min-h-screen bg-[#F4F6FA] text-[#0B162C] flex flex-col md:block overflow-x-clip">
+          <Sidebar
+            activeTab={activeTab}
+            isSidebarCollapsed={isSidebarCollapsed}
+            currentUser={currentUser}
+            onSelectTab={(tab) => setActiveTab(tab)}
+            onToggleSidebar={() => setIsSidebarCollapsed((prev) => !prev)}
+            onGoLanding={() => setViewMode('landing')}
+            onOpenAuth={() => handleOpenAuth('login')}
+            onLogout={handleLogout}
+          />
+
+          <main
+            className={`relative z-10 min-w-0 px-4 sm:px-6 lg:px-10 py-8 transition-all duration-300 ${
+              isSidebarCollapsed ? 'md:ml-[80px]' : 'md:ml-[260px]'
+            }`}
+          >
+            <div className="max-w-6xl mx-auto space-y-6">
+              {/* Guest Mode Information Bar */}
+              {!currentUser && (
+                <div
+                  data-testid="guest-mode-banner"
+                  role="status"
+                  className="neu-inset rounded-2xl px-5 py-3.5 text-sm text-[#0B162C] flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                >
+                  <p className="leading-snug">
+                    <span className="font-semibold text-[#1F54DE]">Mode Tamu: </span>
+                    Data tersimpan sementara di browser ini. Masuk atau Daftar agar akun terhubung tersimpan permanen di database.
+                  </p>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => handleOpenAuth('login')}
+                      className="neu-btn-secondary px-3.5 py-1.5 rounded-lg text-xs font-semibold cursor-pointer"
+                    >
+                      Masuk
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleOpenAuth('register')}
+                      className="neu-btn-primary px-3.5 py-1.5 rounded-lg text-xs font-semibold cursor-pointer"
+                    >
+                      Daftar
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* Missing Environment Variables Notice */}
+              {envStatusLoaded && missingEnvNames.length > 0 && (
+                <div
+                  role="status"
+                  className="neu-inset rounded-2xl px-5 py-3.5 text-sm text-[#0B162C]"
+                >
+                  <span className="font-semibold text-[#1F54DE]">Informasi Pengaturan: </span>
+                  Environment Variable{' '}
+                  <span className="font-mono font-semibold">
+                    {missingEnvNames.join(' & ')}
+                  </span>{' '}
+                  belum diatur. Lengkapi di pengaturan Vercel/server untuk koneksi Turso dan YouTube Data API penuh.
+                </div>
+              )}
+
+              {/* Active Section Header */}
+              <header className="pt-1">
+                <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-[#0B162C]">
+                  {sectionMeta[activeTab].title}
+                </h1>
+                <p className="mt-1.5 text-sm sm:text-base text-[#0B162C]/70 max-w-2xl">
+                  {sectionMeta[activeTab].subtitle}
+                </p>
+              </header>
+
+              {/* Active Section Content */}
+              {activeTab === 'koneksi' && (
+                <AccountManager
+                  connectedAccounts={connectedAccounts}
+                  onAccountConnected={handleAccountConnected}
+                  onAccountDeleted={handleAccountDeleted}
+                  onRefreshAccounts={() => loadAccountsForSession()}
+                />
+              )}
+
+              {activeTab === 'cari' && (
+                <div className="space-y-6">
+                  <VideoSearchPanel
+                    connectedAccounts={connectedAccounts}
+                    guestLockedIds={currentUser ? [] : guestLockedIds}
+                    searching={searching}
+                    onSearchStart={handleSearchStart}
+                    onSearchError={handleSearchError}
+                    onSearchResults={handleSearchResults}
+                  />
+                  <VideoResultsTable
+                    videos={videos}
+                    selectedIds={selectedIds}
+                    searching={searching}
+                    exportingType={exportingType}
+                    resetting={resettingData}
+                    statusMessage={statusMessage}
+                    onToggleSelect={handleToggleSelect}
+                    onToggleSelectAll={handleToggleSelectAll}
+                    onUpdateVideoField={handleUpdateVideoField}
+                    onExportExcel={handleExportExcel}
+                    onExportPdf={handleExportPdf}
+                    onRequestReset={() => setResetConfirmOpen(true)}
+                  />
+                </div>
+              )}
+
+              {activeTab === 'status' && (
+                <section
+                  aria-label="Status Koneksi API"
+                  className="neu-extruded rounded-2xl p-6 md:p-8 space-y-6"
+                >
+                  {statusMessage && (
+                    <div
+                      role="status"
+                      className={`neu-extruded-sm rounded-2xl px-5 py-3.5 text-sm font-medium ${
+                        statusMessage.type === 'error'
+                          ? 'text-[#B91C1C]'
+                          : statusMessage.type === 'success'
+                          ? 'text-[#1F54DE]'
+                          : 'text-[#0B162C]'
+                      }`}
+                    >
+                      {statusMessage.text}
+                    </div>
+                  )}
+
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <h2 className="text-xl font-bold text-[#0B162C]">
+                        Status Koneksi API &amp; Database
+                      </h2>
+                      <p className="text-sm text-[#0B162C]/70 mt-1">
+                        Pemeriksaan konfigurasi Environment Variables pada server secara langsung.
+                      </p>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-3">
+                      <button
+                        type="button"
+                        disabled={resettingData}
+                        onClick={() => setResetConfirmOpen(true)}
+                        className="neu-btn-secondary px-4 py-2.5 rounded-xl text-sm font-semibold cursor-pointer disabled:opacity-50"
+                      >
+                        {resettingData ? 'Mereset...' : 'Reset Data Testing'}
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={checkingStatus}
+                        onClick={refreshEnvStatus}
+                        className="neu-btn-primary px-5 py-2.5 rounded-xl text-sm font-semibold cursor-pointer disabled:opacity-50"
+                      >
+                        {checkingStatus ? 'Memeriksa...' : 'Periksa Ulang'}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
+                    <div className="neu-inset rounded-2xl p-5 flex items-center justify-between gap-4">
+                      <div>
+                        <p className="text-sm font-bold text-[#0B162C]">
+                          Database Turso
+                        </p>
+                        <p className="text-xs font-mono text-[#0B162C]/65 mt-1">
+                          TURSO_DATABASE_URL
+                        </p>
+                      </div>
+                      <span
+                        className={`px-3 py-1 rounded-lg text-xs font-semibold ${
+                          envStatus.tursoConfigured
+                            ? 'bg-[#1F54DE] text-white'
+                            : 'bg-[#E4E9F2] text-[#0B162C]'
+                        }`}
+                      >
+                        {envStatus.tursoConfigured ? 'Aktif' : 'Belum Diatur'}
+                      </span>
+                    </div>
+
+                    <div className="neu-inset rounded-2xl p-5 flex items-center justify-between gap-4">
+                      <div>
+                        <p className="text-sm font-bold text-[#0B162C]">
+                          YouTube Data API v3
+                        </p>
+                        <p className="text-xs font-mono text-[#0B162C]/65 mt-1">
+                          YOUTUBE_API_KEY
+                        </p>
+                      </div>
+                      <span
+                        className={`px-3 py-1 rounded-lg text-xs font-semibold ${
+                          envStatus.youtubeConfigured
+                            ? 'bg-[#1F54DE] text-white'
+                            : 'bg-[#E4E9F2] text-[#0B162C]'
+                        }`}
+                      >
+                        {envStatus.youtubeConfigured ? 'Aktif' : 'Belum Diatur'}
+                      </span>
+                    </div>
+                  </div>
+                </section>
+              )}
+            </div>
+          </main>
+        </div>
+      )}
+
+      <AuthModal
+        isOpen={authModalOpen}
+        initialMode={authModalMode}
+        guestAccounts={!currentUser ? connectedAccounts : []}
+        guestReported={guestReported}
+        onClose={() => setAuthModalOpen(false)}
+        onSuccess={handleAuthSuccess}
       />
 
-      <main
-        className={`relative z-10 min-w-0 px-4 sm:px-6 lg:px-10 py-8 transition-all duration-300 ${
-          isSidebarCollapsed ? 'md:ml-[80px]' : 'md:ml-[260px]'
-        }`}
-      >
-        <div className="max-w-6xl mx-auto space-y-6">
-          {/* Missing Environment Variables Notice */}
-          {envStatusLoaded && missingEnvNames.length > 0 && (
-            <div
-              role="status"
-              className="neu-inset rounded-2xl px-5 py-3.5 text-sm text-[#0B162C]"
+      {resetConfirmOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="reset-confirm-title"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#0B162C]/45 backdrop-blur-xs p-4"
+        >
+          <div className="neu-extruded w-full max-w-md rounded-2xl p-6 space-y-4">
+            <h2
+              id="reset-confirm-title"
+              className="text-lg font-bold text-[#0B162C]"
             >
-              <span className="font-semibold text-[#1F54DE]">Informasi Pengaturan: </span>
-              Environment Variable{' '}
-              <span className="font-mono font-semibold">
-                {missingEnvNames.join(' & ')}
-              </span>{' '}
-              belum diatur. Lengkapi di pengaturan Vercel/server untuk koneksi Turso dan YouTube Data API penuh.
-            </div>
-          )}
-
-          {/* Active Section Header */}
-          <header className="pt-1">
-            <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-[#0B162C]">
-              {sectionMeta[activeTab].title}
-            </h1>
-            <p className="mt-1.5 text-sm sm:text-base text-[#0B162C]/70 max-w-2xl">
-              {sectionMeta[activeTab].subtitle}
+              Reset Data Testing?
+            </h2>
+            <p className="text-sm text-[#0B162C]/75 leading-relaxed">
+              Seluruh riwayat video yang sudah diekspor/dikunci akan dihapus agar semua video dapat dicentang ulang untuk keperluan testing.
             </p>
-          </header>
-
-          {/* Active Section Content */}
-          {activeTab === 'koneksi' && (
-            <AccountManager
-              connectedAccounts={connectedAccounts}
-              onAccountConnected={handleAccountConnected}
-              onAccountDeleted={handleAccountDeleted}
-              onRefreshAccounts={loadAccounts}
-            />
-          )}
-
-          {activeTab === 'cari' && (
-            <div className="space-y-6">
-              <VideoSearchPanel
-                connectedAccounts={connectedAccounts}
-                searching={searching}
-                onSearchStart={handleSearchStart}
-                onSearchError={handleSearchError}
-                onSearchResults={handleSearchResults}
-              />
-              <VideoResultsTable
-                videos={videos}
-                selectedIds={selectedIds}
-                searching={searching}
-                exportingType={exportingType}
-                statusMessage={statusMessage}
-                onToggleSelect={handleToggleSelect}
-                onToggleSelectAll={handleToggleSelectAll}
-                onUpdateVideoField={handleUpdateVideoField}
-                onExportExcel={handleExportExcel}
-                onExportPdf={handleExportPdf}
-              />
+            <div className="flex items-center justify-end gap-3 pt-2">
+              <button
+                type="button"
+                disabled={resettingData}
+                onClick={() => setResetConfirmOpen(false)}
+                className="neu-btn-secondary px-4 py-2 rounded-xl text-sm font-semibold cursor-pointer disabled:opacity-50"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                disabled={resettingData}
+                onClick={handleConfirmReset}
+                className="neu-btn-primary px-4 py-2 rounded-xl text-sm font-semibold cursor-pointer disabled:opacity-50"
+              >
+                {resettingData ? 'Mereset...' : 'Ya, Reset'}
+              </button>
             </div>
-          )}
-
-          {activeTab === 'status' && (
-            <section
-              aria-label="Status Koneksi API"
-              className="neu-extruded rounded-2xl p-6 md:p-8 space-y-6"
-            >
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div>
-                  <h2 className="text-xl font-bold text-[#0B162C]">
-                    Status Koneksi API &amp; Database
-                  </h2>
-                  <p className="text-sm text-[#0B162C]/70 mt-1">
-                    Pemeriksaan konfigurasi Environment Variables pada server secara langsung.
-                  </p>
-                </div>
-
-                <button
-                  type="button"
-                  disabled={checkingStatus}
-                  onClick={refreshEnvStatus}
-                  className="neu-btn-primary px-5 py-2.5 rounded-xl text-sm font-semibold cursor-pointer disabled:opacity-50"
-                >
-                  {checkingStatus ? 'Memeriksa...' : 'Periksa Ulang'}
-                </button>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
-                <div className="neu-inset rounded-2xl p-5 flex items-center justify-between gap-4">
-                  <div>
-                    <p className="text-sm font-bold text-[#0B162C]">
-                      Database Turso
-                    </p>
-                    <p className="text-xs font-mono text-[#0B162C]/65 mt-1">
-                      TURSO_DATABASE_URL
-                    </p>
-                  </div>
-                  <span
-                    className={`px-3 py-1 rounded-lg text-xs font-semibold ${
-                      envStatus.tursoConfigured
-                        ? 'bg-[#1F54DE] text-white'
-                        : 'bg-[#E4E9F2] text-[#0B162C]'
-                    }`}
-                  >
-                    {envStatus.tursoConfigured ? 'Aktif' : 'Belum Diatur'}
-                  </span>
-                </div>
-
-                <div className="neu-inset rounded-2xl p-5 flex items-center justify-between gap-4">
-                  <div>
-                    <p className="text-sm font-bold text-[#0B162C]">
-                      YouTube Data API v3
-                    </p>
-                    <p className="text-xs font-mono text-[#0B162C]/65 mt-1">
-                      YOUTUBE_API_KEY
-                    </p>
-                  </div>
-                  <span
-                    className={`px-3 py-1 rounded-lg text-xs font-semibold ${
-                      envStatus.youtubeConfigured
-                        ? 'bg-[#1F54DE] text-white'
-                        : 'bg-[#E4E9F2] text-[#0B162C]'
-                    }`}
-                  >
-                    {envStatus.youtubeConfigured ? 'Aktif' : 'Belum Diatur'}
-                  </span>
-                </div>
-              </div>
-            </section>
-          )}
+          </div>
         </div>
-      </main>
-    </div>
+      )}
+    </>
   );
 }

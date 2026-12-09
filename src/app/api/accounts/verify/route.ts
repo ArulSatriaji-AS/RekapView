@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { initDb } from '@/lib/db';
+import { getSessionFromRequest, isTrustedMutationRequest } from '@/lib/auth';
 import {
   AccountRecord,
   isValidPlatform,
@@ -10,6 +11,10 @@ import { verifyProfileBioCode } from '@/lib/social-fetcher';
 export const dynamic = 'force-dynamic';
 
 export async function POST(req: NextRequest) {
+  if (!isTrustedMutationRequest(req)) {
+    return NextResponse.json({ connected: false, message: 'Permintaan tidak valid.' }, { status: 403 });
+  }
+
   try {
     const body = (await req.json()) as {
       id?: number;
@@ -18,31 +23,35 @@ export async function POST(req: NextRequest) {
       verification_code?: string;
     };
 
+    const session = getSessionFromRequest(req);
     let targetId = Number(body.id ?? 0);
     let platform = isValidPlatform(body.platform) ? body.platform : null;
     let username = typeof body.username === 'string' ? body.username.trim() : '';
     let verificationCode =
       typeof body.verification_code === 'string' ? body.verification_code.trim() : '';
 
-    // Try loading authoritative record from DB if id is positive
     let db: Awaited<ReturnType<typeof initDb>> | null = null;
-    try {
-      db = await initDb();
-      if (Number.isInteger(targetId) && targetId > 0) {
-        const found = await db.execute({
-          sql: `SELECT id, platform, username, verification_code, status, created_at FROM accounts WHERE id = ? LIMIT 1`,
-          args: [targetId],
-        });
-        if (found.rows.length > 0) {
-          const row = found.rows[0] as Record<string, unknown>;
-          if (isValidPlatform(row.platform)) platform = row.platform;
-          username = String(row.username);
-          verificationCode = String(row.verification_code);
+    if (session) {
+      try {
+        db = await initDb();
+        if (Number.isInteger(targetId) && targetId > 0) {
+          const found = await db.execute({
+            sql: `SELECT id, platform, username, verification_code, status, created_at
+                  FROM accounts WHERE id = ? AND user_id = ? LIMIT 1`,
+            args: [targetId, session.id],
+          });
+          if (found.rows.length > 0) {
+            const row = found.rows[0] as Record<string, unknown>;
+            if (isValidPlatform(row.platform)) platform = row.platform;
+            username = String(row.username);
+            verificationCode = String(row.verification_code);
+          } else {
+            targetId = 0;
+          }
         }
+      } catch {
+        db = null;
       }
-    } catch {
-      // DB unavailable: continue verifying directly using submitted platform/username/code
-      db = null;
     }
 
     if (!platform || !username || !verificationCode) {
@@ -67,36 +76,36 @@ export async function POST(req: NextRequest) {
       });
     }
 
-    // Persist connected status to DB when available
     let finalId = targetId > 0 ? targetId : Date.now();
-    if (db) {
+    if (session && db) {
       try {
         if (targetId > 0) {
           await db.execute({
-            sql: `UPDATE accounts SET status = 'connected' WHERE id = ?`,
-            args: [targetId],
+            sql: `UPDATE accounts SET status = 'connected' WHERE id = ? AND user_id = ?`,
+            args: [targetId, session.id],
           });
         } else {
           const existing = await db.execute({
-            sql: `SELECT id FROM accounts WHERE platform = ? AND lower(username) = lower(?) LIMIT 1`,
-            args: [platform, cleanUsername],
+            sql: `SELECT id FROM accounts WHERE user_id = ? AND platform = ? AND lower(username) = lower(?) LIMIT 1`,
+            args: [session.id, platform, cleanUsername],
           });
           if (existing.rows.length > 0) {
             finalId = Number((existing.rows[0] as Record<string, unknown>).id);
             await db.execute({
-              sql: `UPDATE accounts SET verification_code = ?, status = 'connected' WHERE id = ?`,
-              args: [verificationCode, finalId],
+              sql: `UPDATE accounts SET verification_code = ?, status = 'connected' WHERE id = ? AND user_id = ?`,
+              args: [verificationCode, finalId, session.id],
             });
           } else {
             const inserted = await db.execute({
-              sql: `INSERT INTO accounts (platform, username, verification_code, status) VALUES (?, ?, ?, 'connected')`,
-              args: [platform, cleanUsername, verificationCode],
+              sql: `INSERT INTO accounts (user_id, platform, username, verification_code, status)
+                    VALUES (?, ?, ?, ?, 'connected')`,
+              args: [session.id, platform, cleanUsername, verificationCode],
             });
             finalId = Number(inserted.lastInsertRowid ?? finalId);
           }
         }
       } catch {
-        // Keep returning connected: true so localStorage fallback succeeds cleanly
+        // Keep returning connected: true gracefully
       }
     }
 

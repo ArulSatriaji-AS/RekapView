@@ -1,3 +1,5 @@
+export const MAX_VIDEO_RESULTS = 50;
+
 export const PLATFORMS = ['YouTube', 'TikTok', 'Instagram', 'Facebook'] as const;
 export type Platform = (typeof PLATFORMS)[number];
 
@@ -156,6 +158,42 @@ export function matchesKeywordFilter(caption: string, keyword?: string): boolean
 
   if (terms.length === 0) return true;
   return terms.some((term) => normalizedCaption.includes(term));
+}
+
+export function normalizeTagAccountTokens(raw?: string): string[] {
+  const input = (raw ?? '').trim().toLowerCase();
+  if (!input) return [];
+
+  const tokens = input
+    .split(/[\s,]+/)
+    .map((part) => part.trim().replace(/^@+/, ''))
+    .filter(Boolean)
+    .map((handle) => `@${handle}`);
+
+  return Array.from(new Set(tokens));
+}
+
+export function matchesTagAccountFilter(text: string, tagAccount?: string): boolean {
+  const tokens = normalizeTagAccountTokens(tagAccount);
+  if (tokens.length === 0) return true;
+
+  const normalizedText = (text ?? '').toLowerCase();
+  return tokens.some((token) => {
+    const escaped = token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const regex = new RegExp(`(?:^|[^a-z0-9_])${escaped}(?=$|[^a-z0-9_.])`, 'i');
+    return regex.test(normalizedText);
+  });
+}
+
+export function matchesVideoFilters(
+  text: string,
+  keyword?: string,
+  tagAccount?: string
+): boolean {
+  return (
+    matchesKeywordFilter(text, keyword) &&
+    matchesTagAccountFilter(text, tagAccount)
+  );
 }
 
 export function calculateSelectionSummary(

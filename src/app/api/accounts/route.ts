@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { initDb } from '@/lib/db';
+import { getSessionFromRequest, isTrustedMutationRequest } from '@/lib/auth';
 import {
   AccountRecord,
   generateVerificationCode,
@@ -21,17 +22,24 @@ function mapAccountRow(row: Record<string, unknown>): AccountRecord {
   };
 }
 
-export async function GET() {
+export async function GET(req: NextRequest) {
+  const session = getSessionFromRequest(req);
+  if (!session) {
+    return NextResponse.json({ accounts: [], guest: true });
+  }
+
   try {
     const db = await initDb();
-    const result = await db.execute(
-      `SELECT id, platform, username, verification_code, status, created_at
-       FROM accounts
-       ORDER BY id DESC`
-    );
+    const result = await db.execute({
+      sql: `SELECT id, platform, username, verification_code, status, created_at
+            FROM accounts
+            WHERE user_id = ?
+            ORDER BY id DESC`,
+      args: [session.id],
+    });
 
     const accounts = result.rows.map((r) => mapAccountRow(r as Record<string, unknown>));
-    return NextResponse.json({ accounts });
+    return NextResponse.json({ accounts, guest: false });
   } catch {
     return NextResponse.json(
       { accounts: [], error: 'Gagal memuat daftar akun dari database.' },
@@ -41,6 +49,10 @@ export async function GET() {
 }
 
 export async function POST(req: NextRequest) {
+  if (!isTrustedMutationRequest(req)) {
+    return NextResponse.json({ error: 'Permintaan tidak valid.' }, { status: 403 });
+  }
+
   try {
     const body = (await req.json()) as {
       action?: 'create' | 'verify';
@@ -49,6 +61,41 @@ export async function POST(req: NextRequest) {
       username?: string;
       verification_code?: string;
     };
+
+    const session = getSessionFromRequest(req);
+
+    // Guest mode handles pending accounts in browser localStorage cleanly
+    if (!session) {
+      if (!isValidPlatform(body.platform)) {
+        return NextResponse.json(
+          { error: 'Pilih platform yang valid (YouTube, TikTok, Instagram, atau Facebook).' },
+          { status: 400 }
+        );
+      }
+      const normalizedUsername = normalizeUsername(body.platform, body.username ?? '');
+      if (!normalizedUsername || normalizedUsername.length < 2) {
+        return NextResponse.json(
+          { error: 'Masukkan username akun yang valid.' },
+          { status: 400 }
+        );
+      }
+      const requestedCode =
+        typeof body.verification_code === 'string' && /^RV-\d{4}$/.test(body.verification_code.trim())
+          ? body.verification_code.trim()
+          : generateVerificationCode();
+
+      return NextResponse.json({
+        guest: true,
+        account: {
+          id: Date.now(),
+          platform: body.platform,
+          username: normalizedUsername,
+          verification_code: requestedCode,
+          status: 'pending' as const,
+          created_at: new Date().toISOString(),
+        },
+      });
+    }
 
     const db = await initDb();
 
@@ -62,8 +109,9 @@ export async function POST(req: NextRequest) {
       }
 
       const found = await db.execute({
-        sql: `SELECT id, platform, username, verification_code, status, created_at FROM accounts WHERE id = ?`,
-        args: [accountId],
+        sql: `SELECT id, platform, username, verification_code, status, created_at
+              FROM accounts WHERE id = ? AND user_id = ?`,
+        args: [accountId, session.id],
       });
 
       if (found.rows.length === 0) {
@@ -91,8 +139,8 @@ export async function POST(req: NextRequest) {
       }
 
       await db.execute({
-        sql: `UPDATE accounts SET status = 'connected' WHERE id = ?`,
-        args: [account.id],
+        sql: `UPDATE accounts SET status = 'connected' WHERE id = ? AND user_id = ?`,
+        args: [account.id, session.id],
       });
 
       const updated: AccountRecord = { ...account, status: 'connected' };
@@ -103,7 +151,7 @@ export async function POST(req: NextRequest) {
       });
     }
 
-    // Default action: create pending verification code
+    // Default action: create pending verification code scoped to user_id
     if (!isValidPlatform(body.platform)) {
       return NextResponse.json(
         { error: 'Pilih platform yang valid (YouTube, TikTok, Instagram, atau Facebook).' },
@@ -119,11 +167,10 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // Check if account already exists
     const existing = await db.execute({
       sql: `SELECT id, platform, username, verification_code, status, created_at
-            FROM accounts WHERE platform = ? AND lower(username) = lower(?) LIMIT 1`,
-      args: [body.platform, normalizedUsername],
+            FROM accounts WHERE user_id = ? AND platform = ? AND lower(username) = lower(?) LIMIT 1`,
+      args: [session.id, body.platform, normalizedUsername],
     });
 
     const requestedCode =
@@ -142,8 +189,8 @@ export async function POST(req: NextRequest) {
       }
 
       await db.execute({
-        sql: `UPDATE accounts SET verification_code = ?, status = 'pending' WHERE id = ?`,
-        args: [code, existingAcc.id],
+        sql: `UPDATE accounts SET verification_code = ?, status = 'pending' WHERE id = ? AND user_id = ?`,
+        args: [code, existingAcc.id, session.id],
       });
 
       return NextResponse.json({
@@ -152,14 +199,16 @@ export async function POST(req: NextRequest) {
     }
 
     const insertResult = await db.execute({
-      sql: `INSERT INTO accounts (platform, username, verification_code, status) VALUES (?, ?, ?, 'pending')`,
-      args: [body.platform, normalizedUsername, code],
+      sql: `INSERT INTO accounts (user_id, platform, username, verification_code, status)
+            VALUES (?, ?, ?, ?, 'pending')`,
+      args: [session.id, body.platform, normalizedUsername, code],
     });
 
     const createdId = Number(insertResult.lastInsertRowid ?? 0);
     const createdRow = await db.execute({
-      sql: `SELECT id, platform, username, verification_code, status, created_at FROM accounts WHERE id = ?`,
-      args: [createdId],
+      sql: `SELECT id, platform, username, verification_code, status, created_at
+            FROM accounts WHERE id = ? AND user_id = ?`,
+      args: [createdId, session.id],
     });
 
     const account =
@@ -184,7 +233,16 @@ export async function POST(req: NextRequest) {
 }
 
 export async function DELETE(req: NextRequest) {
+  if (!isTrustedMutationRequest(req)) {
+    return NextResponse.json({ error: 'Permintaan tidak valid.' }, { status: 403 });
+  }
+
   try {
+    const session = getSessionFromRequest(req);
+    if (!session) {
+      return NextResponse.json({ success: true, guest: true });
+    }
+
     const idParam = req.nextUrl.searchParams.get('id');
     let id = idParam ? Number(idParam) : 0;
 
@@ -203,8 +261,8 @@ export async function DELETE(req: NextRequest) {
 
     const db = await initDb();
     await db.execute({
-      sql: `DELETE FROM accounts WHERE id = ?`,
-      args: [id],
+      sql: `DELETE FROM accounts WHERE id = ? AND user_id = ?`,
+      args: [id, session.id],
     });
 
     return NextResponse.json({ success: true });

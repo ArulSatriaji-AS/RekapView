@@ -1,12 +1,25 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { initDb } from '@/lib/db';
-import { Platform, VideoItem, VideoStatus, isValidPlatform } from '@/lib/rekap-utils';
+import { getSessionFromRequest, isTrustedMutationRequest } from '@/lib/auth';
+import { MAX_VIDEO_RESULTS, Platform, VideoItem, VideoStatus, isValidPlatform } from '@/lib/rekap-utils';
 import { fetchSingleVideoByUrl, searchAccountVideos } from '@/lib/social-fetcher';
 
 export const dynamic = 'force-dynamic';
 
-async function applyDuplicateLocks(videos: VideoItem[]): Promise<VideoItem[]> {
+async function applyDuplicateLocks(
+  videos: VideoItem[],
+  userId: number | null,
+  guestLockedIds: Set<string>
+): Promise<VideoItem[]> {
   if (videos.length === 0) return [];
+
+  if (!userId) {
+    if (guestLockedIds.size === 0) return videos;
+    return videos.map((video) =>
+      guestLockedIds.has(video.video_id) ? { ...video, isLocked: true } : video
+    );
+  }
+
   try {
     const db = await initDb();
 
@@ -14,8 +27,9 @@ async function applyDuplicateLocks(videos: VideoItem[]): Promise<VideoItem[]> {
     const placeholders = ids.map(() => '?').join(', ');
 
     const reported = await db.execute({
-      sql: `SELECT video_id, talent, status FROM reported_videos WHERE video_id IN (${placeholders})`,
-      args: ids,
+      sql: `SELECT video_id, talent, status FROM reported_videos
+            WHERE user_id = ? AND video_id IN (${placeholders})`,
+      args: [userId, ...ids],
     });
 
     const lockedMap = new Map<string, { talent: string; status: VideoStatus }>();
@@ -45,14 +59,31 @@ async function applyDuplicateLocks(videos: VideoItem[]): Promise<VideoItem[]> {
 }
 
 export async function POST(req: NextRequest) {
+  if (!isTrustedMutationRequest(req)) {
+    return NextResponse.json(
+      { videos: [], error: 'Permintaan tidak valid.' },
+      { status: 403 }
+    );
+  }
+
   try {
     const body = (await req.json()) as {
       accountId?: number;
       platform?: string;
       username?: string;
       keyword?: string;
+      tagAccount?: string;
       directUrl?: string;
+      guestLockedIds?: string[];
     };
+
+    const session = getSessionFromRequest(req);
+    const userId = session ? session.id : null;
+    const guestLockedSet = new Set(
+      Array.isArray(body.guestLockedIds)
+        ? body.guestLockedIds.filter((id): id is string => typeof id === 'string')
+        : []
+    );
 
     // Mode 1: Direct Video Link lookup
     if (body.directUrl && body.directUrl.trim().length > 0) {
@@ -63,7 +94,7 @@ export async function POST(req: NextRequest) {
           { status: 400 }
         );
       }
-      const lockedVideos = await applyDuplicateLocks([video]);
+      const lockedVideos = await applyDuplicateLocks([video], userId, guestLockedSet);
       return NextResponse.json({ videos: lockedVideos, note });
     }
 
@@ -72,12 +103,13 @@ export async function POST(req: NextRequest) {
     let platform: Platform | null = isValidPlatform(body.platform) ? body.platform : null;
     let username = typeof body.username === 'string' ? body.username.trim() : '';
 
-    if (Number.isInteger(accountId) && accountId > 0) {
+    if (userId && Number.isInteger(accountId) && accountId > 0) {
       try {
         const db = await initDb();
         const found = await db.execute({
-          sql: `SELECT id, platform, username, status FROM accounts WHERE id = ? LIMIT 1`,
-          args: [accountId],
+          sql: `SELECT id, platform, username, status FROM accounts
+                WHERE id = ? AND user_id = ? LIMIT 1`,
+          args: [accountId, userId],
         });
 
         if (found.rows.length > 0) {
@@ -104,10 +136,20 @@ export async function POST(req: NextRequest) {
     }
 
     const keyword = (body.keyword ?? '').trim();
-    const { videos, note } = await searchAccountVideos(platform, username, keyword);
-    const checkedVideos = await applyDuplicateLocks(videos);
+    const tagAccount = (body.tagAccount ?? '').trim();
+    const { videos, note } = await searchAccountVideos(
+      platform,
+      username,
+      keyword,
+      tagAccount
+    );
+    const checkedVideos = await applyDuplicateLocks(
+      videos.slice(0, MAX_VIDEO_RESULTS),
+      userId,
+      guestLockedSet
+    );
 
-    return NextResponse.json({ videos: checkedVideos, note });
+    return NextResponse.json({ videos: checkedVideos.slice(0, MAX_VIDEO_RESULTS), note });
   } catch {
     return NextResponse.json(
       { videos: [], error: 'Gagal mencari video. Silakan coba kembali.' },

@@ -7,6 +7,9 @@ import {
   generateVerificationCode,
   isAllowedSocialUrl,
   matchesKeywordFilter,
+  matchesTagAccountFilter,
+  matchesVideoFilters,
+  normalizeTagAccountTokens,
   normalizeUsername,
   type VideoItem,
 } from './rekap-utils';
@@ -102,3 +105,50 @@ test('formatViews formats numbers with thousand separators', () => {
   assert.equal(formatViews(1250000), '1.250.000');
   assert.equal(formatViews(0), '0');
 });
+
+test('calculateSelectionSummary sums up to 50 selected videos accurately', () => {
+  const fiftyVideos: VideoItem[] = Array.from({ length: 50 }, (_, idx) => ({
+    video_id: `yt_${idx + 1}`,
+    platform: 'YouTube',
+    date: '2026-12-09',
+    url: `https://www.youtube.com/watch?v=yt_${idx + 1}`,
+    caption: `Video ${idx + 1}`,
+    views: 1000,
+    talent: '',
+    status: 'Tayang',
+    isLocked: false,
+  }));
+
+  const allSelected = new Set(fiftyVideos.map((v) => v.video_id));
+  const summary = calculateSelectionSummary(fiftyVideos, allSelected);
+  assert.equal(summary.selectedCount, 50);
+  assert.equal(summary.totalViews, 50000);
+});
+
+test('normalizeTagAccountTokens normalizes handles with or without @', () => {
+  assert.deepEqual(normalizeTagAccountTokens('namaakun'), ['@namaakun']);
+  assert.deepEqual(normalizeTagAccountTokens('@NamaAkun, partner_id'), [
+    '@namaakun',
+    '@partner_id',
+  ]);
+  assert.deepEqual(normalizeTagAccountTokens('   '), []);
+});
+
+test('matchesTagAccountFilter matches tagged accounts case-insensitively without false prefix hits', () => {
+  assert.equal(matchesTagAccountFilter('Kolaborasi bareng @BrandKita hari ini', 'brandkita'), true);
+  assert.equal(matchesTagAccountFilter('Kolaborasi bareng @brandkita hari ini', '@BrandKita'), true);
+  assert.equal(matchesTagAccountFilter('Email admin@brandkita.com saja', 'brand'), false);
+  assert.equal(matchesTagAccountFilter('Tanpa mention apapun', ''), true);
+});
+
+test('matchesVideoFilters applies AND logic when both keyword and tagAccount are given', () => {
+  const caption = 'Diskusi #saham bareng @podcaster_id episode terbaru';
+  assert.equal(matchesVideoFilters(caption, '#saham', 'podcaster_id'), true);
+  assert.equal(matchesVideoFilters(caption, '#saham', '@podcaster_id'), true);
+  assert.equal(matchesVideoFilters(caption, '#saham', '@akunlain'), false);
+  assert.equal(matchesVideoFilters(caption, '#crypto', '@podcaster_id'), false);
+  assert.equal(matchesVideoFilters(caption, '', 'podcaster_id'), true);
+  assert.equal(matchesVideoFilters(caption, '#saham', ''), true);
+});
+
+

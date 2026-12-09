@@ -17,11 +17,19 @@ const jetbrainsMono = JetBrains_Mono({
 export const metadata: Metadata = {
   title: 'RekapView',
   description:
-    'Aplikasi rekapitulasi views video media sosial dengan verifikasi bio akun, kunci anti-duplikat, dan ekspor Excel serta PDF.',
+    'Rekap views video media sosial otomatis, anti-duplikat, dan siap ekspor ke Excel maupun PDF.',
+  icons: {
+    icon: [
+      { url: '/icon.svg', type: 'image/svg+xml' },
+      { url: '/logo.png', type: 'image/png' },
+    ],
+    shortcut: '/icon.svg',
+    apple: '/logo.png',
+  },
   openGraph: {
     title: 'RekapView',
     description:
-      'Aplikasi rekapitulasi views video media sosial dengan verifikasi bio akun, kunci anti-duplikat, dan ekspor Excel serta PDF.',
+      'Rekap views video media sosial otomatis, anti-duplikat, dan siap ekspor ke Excel maupun PDF.',
     type: 'website',
   },
 };

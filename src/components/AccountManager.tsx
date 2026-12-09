@@ -97,7 +97,10 @@ export function AccountManager({
     try {
       const res = await fetch('/api/accounts', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'RekapView',
+        },
         body: JSON.stringify({
           action: 'create',
           platform,
@@ -162,7 +165,10 @@ export function AccountManager({
     try {
       const res = await fetch('/api/accounts/verify', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'RekapView',
+        },
         body: JSON.stringify({
           id: pendingAccount.id,
           platform: pendingAccount.platform,
@@ -215,7 +221,10 @@ export function AccountManager({
     setFormError(null);
 
     try {
-      await fetch(`/api/accounts?id=${idToDelete}`, { method: 'DELETE' });
+      await fetch(`/api/accounts?id=${idToDelete}`, {
+        method: 'DELETE',
+        headers: { 'X-Requested-With': 'RekapView' },
+      });
       await onRefreshAccounts();
     } catch {
       // ignore cleanup error
@@ -228,6 +237,7 @@ export function AccountManager({
     try {
       await fetch(`/api/accounts?id=${account.id}`, {
         method: 'DELETE',
+        headers: { 'X-Requested-With': 'RekapView' },
       });
     } catch {
       // Continue deleting from local state + localStorage

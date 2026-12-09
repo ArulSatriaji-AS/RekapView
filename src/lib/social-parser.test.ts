@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   checkBioContainsCode,
   detectPlatformFromUrl,
+  extractInstagramVideosFromHtml,
   extractTikTokVideosFromHtml,
   extractVideoIdFromUrl,
   extractYouTubeVideosFromHtml,
@@ -82,3 +83,53 @@ test('extractTikTokVideosFromHtml parses embedded playCount and caption', () => 
   assert.equal(items[0].video_id, 'tt_739000111222333');
   assert.equal(items[0].views, 54321);
 });
+
+test('extractYouTubeVideosFromHtml and extractTikTokVideosFromHtml return up to 50 videos', () => {
+  const ytChunks = Array.from({ length: 60 }, (_, idx) => {
+    const id = `vid${String(idx + 1).padStart(5, '0')}`;
+    return `"videoRenderer":{"videoId":"${id}","title":{"runs":[{"text":"Video #rekap ${idx + 1}"}]},"viewCountText":{"simpleText":"1,000 views"}}`;
+  }).join(',');
+  const ytItems = extractYouTubeVideosFromHtml(`<script>{${ytChunks}}</script>`, '#rekap');
+  assert.equal(ytItems.length, 50);
+
+  const ttChunks = Array.from({ length: 60 }, (_, idx) => {
+    const id = `739000111222${String(idx + 1).padStart(3, '0')}`;
+    return `{"id":"${id}","desc":"Clip ${idx + 1}","createTime":"1733000000","stats":{"playCount":100}}`;
+  }).join(',');
+  const ttItems = extractTikTokVideosFromHtml(`<script>[${ttChunks}]</script>`, '@creator');
+  assert.equal(ttItems.length, 50);
+});
+
+test('extractors apply combined Hashtag and Tag Akun filtering across platforms', () => {
+  const ytHtml = `
+    <script>var ytInitialData = {
+      "videoRenderer":{"videoId":"yt111111","title":{"runs":[{"text":"Bahas #saham bareng @kreator_id"}]},"viewCountText":{"simpleText":"1,200 views"}},
+      "videoRenderer":{"videoId":"yt222222","title":{"runs":[{"text":"Bahas #saham sendirian"}]},"viewCountText":{"simpleText":"800 views"}}
+    };</script>
+  `;
+  const ytMatched = extractYouTubeVideosFromHtml(ytHtml, '#saham', 'kreator_id');
+  assert.equal(ytMatched.length, 1);
+  assert.equal(ytMatched[0].video_id, 'yt111111');
+
+  const ttHtml = `
+    <script>
+      {"id":"739000111222444","desc":"Podcast #saham bareng @tamu_resmi","createTime":"1733000000","stats":{"playCount":9500}}
+      {"id":"739000111222555","desc":"Podcast #kuliner bareng @tamu_resmi","createTime":"1733000000","stats":{"playCount":5500}}
+    </script>
+  `;
+  const ttMatched = extractTikTokVideosFromHtml(ttHtml, '@host', '#saham', '@tamu_resmi');
+  assert.equal(ttMatched.length, 1);
+  assert.equal(ttMatched[0].video_id, 'tt_739000111222444');
+
+  const igHtml = `
+    <script>
+      {"shortcode":"C9IgReel1","video_view_count":3200,"text":"Event #podcast bareng @partner_ig","taken_at_timestamp":1733000000}
+      {"shortcode":"C9IgReel2","video_view_count":1800,"text":"Event #podcast tanpa tag","taken_at_timestamp":1733000000}
+    </script>
+  `;
+  const igMatched = extractInstagramVideosFromHtml(igHtml, 'brand', '#podcast', 'partner_ig');
+  assert.equal(igMatched.length, 1);
+  assert.equal(igMatched[0].video_id, 'ig_C9IgReel1');
+});
+
+

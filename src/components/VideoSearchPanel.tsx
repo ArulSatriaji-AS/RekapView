@@ -5,6 +5,7 @@ import { AccountRecord, VideoItem } from '@/lib/rekap-utils';
 
 interface VideoSearchPanelProps {
   connectedAccounts: AccountRecord[];
+  guestLockedIds?: string[];
   searching: boolean;
   onSearchResults: (videos: VideoItem[], mode: 'replace' | 'append', note?: string) => void;
   onSearchStart: () => void;
@@ -13,6 +14,7 @@ interface VideoSearchPanelProps {
 
 export function VideoSearchPanel({
   connectedAccounts,
+  guestLockedIds = [],
   searching,
   onSearchResults,
   onSearchStart,
@@ -20,6 +22,7 @@ export function VideoSearchPanel({
 }: VideoSearchPanelProps) {
   const [selectedAccountId, setSelectedAccountId] = useState<string>('');
   const [keyword, setKeyword] = useState('');
+  const [tagAccount, setTagAccount] = useState('');
   const [directUrl, setDirectUrl] = useState('');
   const [addingDirect, setAddingDirect] = useState(false);
 
@@ -45,12 +48,17 @@ export function VideoSearchPanel({
     try {
       const res = await fetch('/api/videos/search', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'RekapView',
+        },
         body: JSON.stringify({
           accountId: Number(effectiveAccountId),
           platform: selectedAccount?.platform,
           username: selectedAccount?.username,
           keyword: keyword.trim(),
+          tagAccount: tagAccount.trim(),
+          guestLockedIds,
         }),
       });
       const data = (await res.json()) as {
@@ -81,9 +89,13 @@ export function VideoSearchPanel({
     try {
       const res = await fetch('/api/videos/search', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'RekapView',
+        },
         body: JSON.stringify({
           directUrl: directUrl.trim(),
+          guestLockedIds,
         }),
       });
       const data = (await res.json()) as {
@@ -113,14 +125,12 @@ export function VideoSearchPanel({
           Pencarian &amp; Filter Video
         </h2>
         <p className="mt-1.5 text-sm text-[#0B162C]/70">
-          Ambil daftar video terbaru dari akun terhubung dan saring berdasarkan hashtag atau kata kunci deskripsi.
+          Ambil daftar video terbaru dari akun terhubung dan saring berdasarkan hashtag atau tag akun pada deskripsi.
         </p>
 
-        <form
-          onSubmit={handleAccountSearch}
-          className="mt-5 grid grid-cols-1 md:grid-cols-12 gap-4 items-end"
-        >
-          <div className="md:col-span-4">
+        <form onSubmit={handleAccountSearch} className="mt-5 space-y-4">
+          {/* Baris 1: Dropdown Pilih Akun Terhubung (Lebar Penuh) */}
+          <div>
             <label
               htmlFor="search-account"
               className="block text-xs font-semibold text-[#0B162C] mb-2"
@@ -146,32 +156,52 @@ export function VideoSearchPanel({
             </select>
           </div>
 
-          <div className="md:col-span-5">
-            <label
-              htmlFor="search-keyword"
-              className="block text-xs font-semibold text-[#0B162C] mb-2"
-            >
-              Hashtag atau Kata Kunci Deskripsi (Opsional)
-            </label>
-            <input
-              id="search-keyword"
-              type="text"
-              value={keyword}
-              onChange={(e) => setKeyword(e.target.value)}
-              placeholder="Contoh: #promo, review produk, atau kosongkan"
-              className="neu-inset w-full h-11 px-4 rounded-xl text-sm text-[#0B162C] placeholder:text-[#0B162C]/40 focus:outline-2 focus:outline-[#1F54DE]"
-            />
-          </div>
+          {/* Baris 2: 2 Kolom Sejajar (Hashtag & Tag Akun) + Tombol Cari Video */}
+          <div className="grid grid-cols-1 md:grid-cols-12 gap-4 items-end">
+            <div className="md:col-span-5">
+              <label
+                htmlFor="search-keyword"
+                className="block text-xs font-semibold text-[#0B162C] mb-2"
+              >
+                Hashtag (Opsional)
+              </label>
+              <input
+                id="search-keyword"
+                type="text"
+                value={keyword}
+                onChange={(e) => setKeyword(e.target.value)}
+                placeholder="Contoh: #saham #podcast"
+                className="neu-inset w-full h-11 px-4 rounded-xl text-sm text-[#0B162C] placeholder:text-[#0B162C]/40 focus:outline-2 focus:outline-[#1F54DE]"
+              />
+            </div>
 
-          <div className="md:col-span-3">
-            <button
-              type="button"
-              onClick={handleAccountSearch}
-              disabled={searching || connectedAccounts.length === 0}
-              className="neu-btn-primary w-full h-11 px-5 rounded-xl text-sm font-semibold whitespace-nowrap disabled:opacity-55 cursor-pointer"
-            >
-              {searching ? 'Mencari Video...' : 'Cari Video'}
-            </button>
+            <div className="md:col-span-5">
+              <label
+                htmlFor="search-tag-account"
+                className="block text-xs font-semibold text-[#0B162C] mb-2"
+              >
+                Tag Akun (Opsional)
+              </label>
+              <input
+                id="search-tag-account"
+                type="text"
+                value={tagAccount}
+                onChange={(e) => setTagAccount(e.target.value)}
+                placeholder="Contoh: @namaakun atau namaakun"
+                className="neu-inset w-full h-11 px-4 rounded-xl text-sm text-[#0B162C] placeholder:text-[#0B162C]/40 focus:outline-2 focus:outline-[#1F54DE]"
+              />
+            </div>
+
+            <div className="md:col-span-2">
+              <button
+                type="button"
+                onClick={handleAccountSearch}
+                disabled={searching || connectedAccounts.length === 0}
+                className="neu-btn-primary w-full h-11 px-5 rounded-xl text-sm font-semibold whitespace-nowrap disabled:opacity-55 cursor-pointer"
+              >
+                {searching ? 'Mencari...' : 'Cari Video'}
+              </button>
+            </div>
           </div>
         </form>
 

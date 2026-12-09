@@ -13,6 +13,7 @@ interface VideoResultsTableProps {
   selectedIds: Set<string>;
   searching: boolean;
   exportingType: 'xlsx' | 'pdf' | null;
+  resetting?: boolean;
   statusMessage: { type: 'info' | 'error' | 'success'; text: string } | null;
   onToggleSelect: (videoId: string) => void;
   onToggleSelectAll: () => void;
@@ -23,6 +24,7 @@ interface VideoResultsTableProps {
   ) => void;
   onExportExcel: () => void;
   onExportPdf: () => void;
+  onRequestReset: () => void;
 }
 
 export function VideoResultsTable({
@@ -30,12 +32,14 @@ export function VideoResultsTable({
   selectedIds,
   searching,
   exportingType,
+  resetting = false,
   statusMessage,
   onToggleSelect,
   onToggleSelectAll,
   onUpdateVideoField,
   onExportExcel,
   onExportPdf,
+  onRequestReset,
 }: VideoResultsTableProps) {
   const { selectedCount, totalViews } = calculateSelectionSummary(videos, selectedIds);
   const unlockedVideos = videos.filter((v) => !v.isLocked);
@@ -62,13 +66,24 @@ export function VideoResultsTable({
 
       {/* Urutan 2 (Tengah): Kartu Daftar Video Ditemukan */}
       <div className="neu-extruded rounded-2xl p-4 sm:p-6">
-        <div className="flex items-center justify-between mb-4">
-          <h2 className="text-lg font-bold text-[#0B162C]">
-            Daftar Video Ditemukan
-          </h2>
-          <span className="text-xs font-semibold tabular-nums text-[#0B162C]/65">
-            {videos.length} video
-          </span>
+        <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+          <div className="flex items-center gap-3">
+            <h2 className="text-lg font-bold text-[#0B162C]">
+              Daftar Video Ditemukan
+            </h2>
+            <span className="text-xs font-semibold tabular-nums text-[#0B162C]/65">
+              {videos.length} video
+            </span>
+          </div>
+
+          <button
+            type="button"
+            disabled={resetting}
+            onClick={onRequestReset}
+            className="neu-btn-secondary px-3 py-1.5 rounded-lg text-xs font-semibold text-[#0B162C] hover:text-[#1F54DE] disabled:opacity-50 cursor-pointer whitespace-nowrap"
+          >
+            {resetting ? 'Mereset...' : 'Reset Data Testing'}
+          </button>
         </div>
 
         <div className="neu-inset rounded-2xl p-2 sm:p-3 w-full overflow-x-auto">

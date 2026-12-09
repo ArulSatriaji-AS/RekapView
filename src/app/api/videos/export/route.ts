@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import ExcelJS from 'exceljs';
 import { initDb } from '@/lib/db';
+import { getSessionFromRequest, isTrustedMutationRequest } from '@/lib/auth';
 import {
   ExportVideoPayload,
   isSafeHttpUrl,
@@ -83,11 +84,11 @@ async function buildExcelBuffer(videos: ExportVideoPayload[]): Promise<Buffer> {
     row.getCell('caption').alignment = { vertical: 'middle', horizontal: 'left', wrapText: true };
   });
 
-  // Summary row at the bottom
+  // Summary row at the bottom (Total Video & Total Views)
   const totalRow = sheet.addRow({
     no: '',
-    date: '',
-    platform: '',
+    date: 'Total Video',
+    platform: `${videos.length} video`,
     url: '',
     talent: 'Total Views',
     views: totalViews,
@@ -106,6 +107,15 @@ async function buildExcelBuffer(videos: ExportVideoPayload[]): Promise<Buffer> {
       bottom: { style: 'medium', color: { argb: 'FF0B162C' } },
     };
   });
+
+  const totalVideoLabelCell = totalRow.getCell('date');
+  totalVideoLabelCell.font = { bold: true, color: { argb: 'FF0B162C' }, size: 11 };
+  totalVideoLabelCell.alignment = { vertical: 'middle', horizontal: 'center' };
+
+  const totalVideoCountCell = totalRow.getCell('platform');
+  totalVideoCountCell.font = { bold: true, color: { argb: 'FF1F54DE' }, size: 11 };
+  totalVideoCountCell.alignment = { vertical: 'middle', horizontal: 'center' };
+
   const totalLabelCell = totalRow.getCell('talent');
   totalLabelCell.font = { bold: true, color: { argb: 'FF0B162C' }, size: 11 };
   totalLabelCell.alignment = { vertical: 'middle', horizontal: 'right' };
@@ -120,6 +130,10 @@ async function buildExcelBuffer(videos: ExportVideoPayload[]): Promise<Buffer> {
 }
 
 export async function POST(req: NextRequest) {
+  if (!isTrustedMutationRequest(req)) {
+    return NextResponse.json({ error: 'Permintaan tidak valid.' }, { status: 403 });
+  }
+
   try {
     const body = (await req.json()) as {
       videos?: ExportVideoPayload[];
@@ -161,16 +175,26 @@ export async function POST(req: NextRequest) {
       });
     }
 
-    const db = await initDb();
+    const session = getSessionFromRequest(req);
+    if (session) {
+      const db = await initDb();
+      for (const v of sanitizedVideos) {
+        const existing = await db.execute({
+          sql: `SELECT id FROM reported_videos WHERE user_id = ? AND video_id = ? LIMIT 1`,
+          args: [session.id, v.video_id],
+        });
+        if (existing.rows.length > 0) continue;
 
-    // Save all exported videos into reported_videos to permanently prevent duplicates
-    for (const v of sanitizedVideos) {
-      await db.execute({
-        sql: `INSERT INTO reported_videos (video_id, platform, url, talent, views, caption, status)
-              VALUES (?, ?, ?, ?, ?, ?, ?)
-              ON CONFLICT(video_id) DO NOTHING`,
-        args: [v.video_id, v.platform, v.url, v.talent, v.views, v.caption, v.status],
-      });
+        try {
+          await db.execute({
+            sql: `INSERT INTO reported_videos (user_id, video_id, platform, url, talent, views, caption, status)
+                  VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+            args: [session.id, v.video_id, v.platform, v.url, v.talent, v.views, v.caption, v.status],
+          });
+        } catch {
+          // Handle legacy UNIQUE(video_id) gracefully without aborting export
+        }
+      }
     }
 
     const lockedVideoIds = sanitizedVideos.map((v) => v.video_id);
