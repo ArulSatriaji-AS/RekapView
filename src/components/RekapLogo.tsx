@@ -66,14 +66,23 @@ export function RekapLogoIcon({
 
 interface RekapLogoProps {
   className?: string;
+  iconClassName?: string;
+  textClassName?: string;
   theme?: 'light' | 'dark';
 }
 
-export function RekapLogo({ className = '', theme = 'light' }: RekapLogoProps) {
+export function RekapLogo({
+  className = '',
+  iconClassName = 'h-8 w-auto',
+  textClassName = 'text-2xl',
+  theme = 'light',
+}: RekapLogoProps) {
   return (
-    <div className={`inline-flex items-center gap-3 select-none ${className}`}>
-      <RekapLogoIcon className="h-8 w-auto" theme={theme} />
-      <span className="font-bold tracking-tight text-2xl leading-none whitespace-nowrap">
+    <div className={`inline-flex items-center gap-2 sm:gap-3 select-none shrink-0 ${className}`}>
+      <RekapLogoIcon className={iconClassName} theme={theme} />
+      <span
+        className={`font-bold tracking-tight leading-none whitespace-nowrap ${textClassName}`}
+      >
         <span className={theme === 'dark' ? 'text-white' : 'text-[#0B162C]'}>
           Rekap
         </span>

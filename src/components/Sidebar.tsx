@@ -1,11 +1,12 @@
 'use client';
 
+import { useState } from 'react';
 import {
   Activity,
   LogOut,
   PanelLeftClose,
-  PanelLeftOpen,
   Search,
+  User,
   UserCheck,
 } from 'lucide-react';
 import { RekapLogoIcon } from './RekapLogo';
@@ -43,75 +44,56 @@ export function Sidebar({
   onOpenAuth,
   onLogout,
 }: SidebarProps) {
+  const [mobileAccountMenuOpen, setMobileAccountMenuOpen] = useState(false);
+
+  function handleMobileTab(tab: SidebarTab) {
+    setMobileAccountMenuOpen(false);
+    onSelectTab(tab);
+  }
+
   return (
     <>
-      {/* Mobile compact top bar */}
-      <div className="md:hidden sticky top-0 z-40 relative bg-[#0B162C] text-white px-4 h-14 flex items-center justify-between border-b border-slate-800">
+      {/* Header Atas Mobile (< 768px): HANYA Logo + Teks RekapView, TANPA tombol toggle */}
+      <header className="flex md:hidden sticky top-0 z-40 bg-[#0B162C] text-white px-4 py-3 items-center border-b border-slate-800">
         <button
           type="button"
           onClick={onGoLanding}
           aria-label="Kembali ke Landing Page RekapView"
-          className="relative z-40 inline-flex items-center gap-2.5 text-left cursor-pointer"
+          className="inline-flex items-center gap-2.5 text-left cursor-pointer"
         >
           <RekapLogoIcon theme="dark" className="h-6 w-auto" />
           <span className="font-bold tracking-tight text-lg text-white">
-            RekapView
+            Rekap<span className="text-[#1F54DE]">View</span>
           </span>
         </button>
+      </header>
 
-        <button
-          type="button"
-          onClick={onToggleSidebar}
-          aria-label="Menu Navigasi"
-          className="relative z-40 w-9 h-9 rounded-xl bg-[#101E38] text-[#CBD5E1] hover:text-white flex items-center justify-center cursor-pointer"
-        >
-          {isSidebarCollapsed ? (
-            <PanelLeftOpen className="w-4 h-4" />
-          ) : (
-            <PanelLeftClose className="w-4 h-4" />
-          )}
-        </button>
-      </div>
-
-      {/* Collapsible Fixed Full-Height Left Sidebar */}
+      {/* Sidebar Desktop (>= 768px): TERSEMBUNYI TOTAL di layar HP */}
       <aside
         aria-label="Sidebar Navigasi RekapView"
-        className={`z-40 bg-[#0B162C] text-white transition-all duration-300 shrink-0 flex flex-col justify-between border-r border-slate-800/80 ${
-          isSidebarCollapsed
-            ? 'hidden md:flex md:fixed md:top-0 md:left-0 md:h-screen md:w-[80px]'
-            : 'flex w-full md:fixed md:top-0 md:left-0 md:h-screen md:w-[260px]'
+        className={`hidden md:flex fixed top-0 left-0 h-screen z-40 bg-[#0B162C] text-white transition-all duration-300 shrink-0 flex-col justify-between border-r border-slate-800/80 ${
+          isSidebarCollapsed ? 'w-[80px]' : 'w-[260px]'
         }`}
       >
         <div>
-          {/* Top Brand (no background box) + Toggle */}
+          {/* Top Brand + Toggle */}
           <div
             className={`px-4 pt-5 pb-5 border-b border-slate-800/80 ${
               isSidebarCollapsed
-                ? 'flex flex-col items-center gap-3'
+                ? 'flex items-center justify-center'
                 : 'flex items-center justify-between gap-2'
             }`}
           >
             {isSidebarCollapsed ? (
-              <>
-                <button
-                  type="button"
-                  onClick={onGoLanding}
-                  title="Kembali ke Landing Page"
-                  aria-label="Kembali ke Landing Page"
-                  className="relative z-40 p-1.5 flex items-center justify-center transition-opacity hover:opacity-85 cursor-pointer"
-                >
-                  <RekapLogoIcon theme="dark" className="h-6 w-auto" />
-                </button>
-                <button
-                  type="button"
-                  onClick={onToggleSidebar}
-                  title="Buka Sidebar"
-                  aria-label="Buka Sidebar"
-                  className="relative z-40 w-10 h-9 rounded-lg bg-[#11213E] text-slate-300 hover:text-white hover:bg-[#172B50] flex items-center justify-center transition-colors cursor-pointer"
-                >
-                  <PanelLeftOpen className="w-4 h-4" />
-                </button>
-              </>
+              <button
+                type="button"
+                onClick={onToggleSidebar}
+                title="Buka Sidebar"
+                aria-label="Buka Sidebar"
+                className="relative z-40 p-2 flex items-center justify-center rounded-xl transition-opacity hover:opacity-85 cursor-pointer"
+              >
+                <RekapLogoIcon theme="dark" className="h-7 w-auto" />
+              </button>
             ) : (
               <>
                 <button
@@ -180,7 +162,7 @@ export function Sidebar({
         </div>
 
         {/* Bottom Status API + User Session / Logout */}
-        <div className="p-3 pb-16 md:pb-16 border-t border-slate-800 space-y-2.5">
+        <div className="p-3 pb-16 border-t border-slate-800 space-y-2.5">
           <button
             type="button"
             onClick={() => onSelectTab('status')}
@@ -246,6 +228,91 @@ export function Sidebar({
           )}
         </div>
       </aside>
+
+      {/* Mobile Account Menu Popover (when logged in) */}
+      {mobileAccountMenuOpen && currentUser && (
+        <div
+          role="dialog"
+          aria-label="Menu Akun Mobile"
+          className="fixed bottom-[72px] right-3 z-50 md:hidden bg-[#0B162C] text-white border border-slate-700 rounded-2xl p-3 shadow-xl min-w-[190px] space-y-2"
+        >
+          <div className="px-2 py-1 border-b border-slate-800">
+            <p className="text-[11px] text-slate-400">Masuk sebagai</p>
+            <p className="text-xs font-semibold text-white truncate">
+              {currentUser.username}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setMobileAccountMenuOpen(false);
+              onLogout();
+            }}
+            className="w-full flex items-center gap-2 px-3 py-2 rounded-xl bg-[#172B50] hover:bg-[#1F54DE] text-xs font-semibold text-white cursor-pointer"
+          >
+            <LogOut className="w-3.5 h-3.5 shrink-0" />
+            <span>Keluar</span>
+          </button>
+        </div>
+      )}
+
+      {/* Bottom Navigation Bar Tetap di Layar HP (< 768px) */}
+      <nav
+        aria-label="Navigasi Bawah Mobile"
+        className="fixed bottom-0 left-0 right-0 z-50 bg-[#0B162C] border-t border-slate-800 px-2 py-2 flex md:hidden"
+      >
+        <div className="grid grid-cols-3 gap-1 w-full">
+          <button
+            type="button"
+            onClick={() => handleMobileTab('koneksi')}
+            aria-current={activeTab === 'koneksi' ? 'page' : undefined}
+            className={`flex flex-col items-center justify-center gap-1 py-1.5 px-1 text-[11px] font-medium transition-colors cursor-pointer ${
+              activeTab === 'koneksi'
+                ? 'bg-[#1F54DE] text-white rounded-xl'
+                : 'text-slate-300 hover:text-white rounded-xl'
+            }`}
+          >
+            <UserCheck className="w-4 h-4 shrink-0" />
+            <span className="truncate">Koneksi</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => handleMobileTab('cari')}
+            aria-current={activeTab === 'cari' ? 'page' : undefined}
+            className={`flex flex-col items-center justify-center gap-1 py-1.5 px-1 text-[11px] font-medium transition-colors cursor-pointer ${
+              activeTab === 'cari'
+                ? 'bg-[#1F54DE] text-white rounded-xl'
+                : 'text-slate-300 hover:text-white rounded-xl'
+            }`}
+          >
+            <Search className="w-4 h-4 shrink-0" />
+            <span className="truncate">Cari Video</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              if (currentUser) {
+                setMobileAccountMenuOpen((prev) => !prev);
+              } else {
+                setMobileAccountMenuOpen(false);
+                onOpenAuth();
+              }
+            }}
+            className={`flex flex-col items-center justify-center gap-1 py-1.5 px-1 text-[11px] font-medium transition-colors cursor-pointer ${
+              mobileAccountMenuOpen
+                ? 'bg-[#1F54DE] text-white rounded-xl'
+                : 'text-slate-300 hover:text-white rounded-xl'
+            }`}
+          >
+            <User className="w-4 h-4 shrink-0" />
+            <span className="truncate">
+              {currentUser ? 'Akun' : 'Masuk'}
+            </span>
+          </button>
+        </div>
+      </nav>
     </>
   );
 }

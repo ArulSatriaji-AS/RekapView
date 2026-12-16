@@ -695,7 +695,7 @@ export function RekapDashboard({ initialEnvStatus }: RekapDashboardProps) {
           />
 
           <main
-            className={`relative z-10 min-w-0 px-4 sm:px-6 lg:px-10 py-8 transition-all duration-300 ${
+            className={`relative z-10 min-w-0 px-4 sm:px-6 lg:px-10 pt-6 md:py-8 pb-24 md:pb-8 transition-all duration-300 ${
               isSidebarCollapsed ? 'md:ml-[80px]' : 'md:ml-[260px]'
             }`}
           >
