@@ -32,12 +32,24 @@ export function AccountManager({
   const [copied, setCopied] = useState(false);
 
   const [pendingAccount, setPendingAccount] = useState<AccountRecord | null>(null);
+  const [bioCountdown, setBioCountdown] = useState(0);
+  const [showTikTokFallback, setShowTikTokFallback] = useState(false);
+  const [backupVideoUrl, setBackupVideoUrl] = useState('');
+  const [verifyingByLink, setVerifyingByLink] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [verifyFeedback, setVerifyFeedback] = useState<{
     type: 'error' | 'success';
     text: string;
   } | null>(null);
   const [successNotice, setSuccessNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (bioCountdown <= 0) return;
+    const timerId = window.setTimeout(() => {
+      setBioCountdown((prev) => (prev > 0 ? prev - 1 : 0));
+    }, 1000);
+    return () => window.clearTimeout(timerId);
+  }, [bioCountdown]);
 
   // Hydrate pendingAccount from localStorage if present
   useEffect(() => {
@@ -90,6 +102,9 @@ export function AccountManager({
 
     // Show Verification Box immediately without waiting for network response
     persistPendingAccount(instantPending);
+    setBioCountdown(10);
+    setShowTikTokFallback(false);
+    setBackupVideoUrl('');
     setCopied(false);
     setUsername('');
     setSubmitting(true);
@@ -157,7 +172,7 @@ export function AccountManager({
   }
 
   async function handleVerifyBio() {
-    if (!pendingAccount) return;
+    if (!pendingAccount || bioCountdown > 0) return;
     setVerifyFeedback(null);
     setSuccessNotice(null);
     setVerifying(true);
@@ -179,6 +194,7 @@ export function AccountManager({
 
       const data = (await res.json()) as {
         connected?: boolean;
+        blocked?: boolean;
         account?: AccountRecord;
         message?: string;
       };
@@ -189,6 +205,9 @@ export function AccountManager({
           status: 'connected',
         };
         persistPendingAccount(null);
+        setBioCountdown(0);
+        setShowTikTokFallback(false);
+        setBackupVideoUrl('');
         onAccountConnected(connectedAcc);
         setSuccessNotice(
           data.message ||
@@ -196,6 +215,10 @@ export function AccountManager({
         );
         await onRefreshAccounts();
       } else {
+        setBioCountdown(10);
+        if (pendingAccount.platform === 'TikTok' && data.blocked !== false) {
+          setShowTikTokFallback(true);
+        }
         setVerifyFeedback({
           type: 'error',
           text:
@@ -204,6 +227,10 @@ export function AccountManager({
         });
       }
     } catch {
+      setBioCountdown(10);
+      if (pendingAccount.platform === 'TikTok') {
+        setShowTikTokFallback(true);
+      }
       setVerifyFeedback({
         type: 'error',
         text: `Gagal memeriksa bio profil untuk ${pendingAccount.username}. Silakan coba lagi.`,
@@ -213,10 +240,83 @@ export function AccountManager({
     }
   }
 
+  async function handleVerifyByLink() {
+    if (!pendingAccount) return;
+    const trimmed = backupVideoUrl.trim();
+    if (!trimmed) {
+      setVerifyFeedback({
+        type: 'error',
+        text: 'Tempelkan 1 link video publik TikTok dari akun ini terlebih dahulu.',
+      });
+      return;
+    }
+
+    setVerifyFeedback(null);
+    setSuccessNotice(null);
+    setVerifyingByLink(true);
+
+    try {
+      const res = await fetch('/api/accounts/verify', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'RekapView',
+        },
+        body: JSON.stringify({
+          id: pendingAccount.id,
+          platform: pendingAccount.platform,
+          username: pendingAccount.username,
+          verification_code: pendingAccount.verification_code,
+          videoUrl: trimmed,
+        }),
+      });
+
+      const data = (await res.json()) as {
+        connected?: boolean;
+        account?: AccountRecord;
+        message?: string;
+      };
+
+      if (data.connected) {
+        const connectedAcc: AccountRecord = data.account ?? {
+          ...pendingAccount,
+          status: 'connected',
+        };
+        persistPendingAccount(null);
+        setBioCountdown(0);
+        setShowTikTokFallback(false);
+        setBackupVideoUrl('');
+        onAccountConnected(connectedAcc);
+        setSuccessNotice(
+          data.message ||
+            `Akun ${connectedAcc.platform} (${connectedAcc.username}) berhasil terhubung via link video.`
+        );
+        await onRefreshAccounts();
+      } else {
+        setVerifyFeedback({
+          type: 'error',
+          text:
+            data.message ||
+            'Link video TikTok belum dapat diverifikasi untuk akun ini.',
+        });
+      }
+    } catch {
+      setVerifyFeedback({
+        type: 'error',
+        text: 'Gagal memverifikasi link video TikTok. Silakan coba lagi.',
+      });
+    } finally {
+      setVerifyingByLink(false);
+    }
+  }
+
   async function handleCancelPending() {
     if (!pendingAccount) return;
     const idToDelete = pendingAccount.id;
     persistPendingAccount(null);
+    setBioCountdown(0);
+    setShowTikTokFallback(false);
+    setBackupVideoUrl('');
     setVerifyFeedback(null);
     setFormError(null);
 
@@ -371,24 +471,39 @@ export function AccountManager({
               Tempel kode ini di bio/deskripsi profil Anda, lalu klik tombol verifikasi di bawah.
             </p>
 
-            <div className="flex flex-wrap items-center gap-3 pt-1">
-              <button
-                type="button"
-                disabled={verifying}
-                onClick={handleVerifyBio}
-                className="neu-btn-primary px-5 py-2.5 rounded-xl text-sm font-semibold whitespace-nowrap disabled:opacity-60 cursor-pointer"
-              >
-                {verifying ? 'Memeriksa Bio...' : 'Cek Bio & Hubungkan'}
-              </button>
+            <div className="space-y-2 pt-1">
+              <div className="flex flex-wrap items-center gap-3">
+                <button
+                  type="button"
+                  disabled={verifying || verifyingByLink || bioCountdown > 0}
+                  onClick={handleVerifyBio}
+                  className="neu-btn-primary px-5 py-2.5 rounded-xl text-sm font-semibold whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+                >
+                  {verifying
+                    ? 'Memeriksa Bio...'
+                    : bioCountdown > 0
+                    ? `Tunggu ${bioCountdown} detik...`
+                    : 'Cek Bio & Hubungkan'}
+                </button>
 
-              <button
-                type="button"
-                disabled={verifying}
-                onClick={handleCancelPending}
-                className="px-4 py-2.5 rounded-xl text-sm font-semibold text-[#0B162C]/70 hover:text-[#0B162C] transition-colors disabled:opacity-50 cursor-pointer"
-              >
-                Batal
-              </button>
+                <button
+                  type="button"
+                  disabled={verifying || verifyingByLink}
+                  onClick={handleCancelPending}
+                  className="px-4 py-2.5 rounded-xl text-sm font-semibold text-[#0B162C]/70 hover:text-[#0B162C] transition-colors disabled:opacity-50 cursor-pointer"
+                >
+                  Batal
+                </button>
+              </div>
+
+              {bioCountdown > 0 && (
+                <p
+                  data-testid="bio-sync-hint"
+                  className="text-xs text-[#0B162C]/65"
+                >
+                  Menunggu sinkronisasi bio profil agar kode terbaca sistem.
+                </p>
+              )}
             </div>
 
             {verifyFeedback && (
@@ -397,6 +512,38 @@ export function AccountManager({
                 className="pt-1 text-sm font-medium text-[#B91C1C]"
               >
                 {verifyFeedback.text}
+              </div>
+            )}
+
+            {pendingAccount.platform === 'TikTok' && showTikTokFallback && (
+              <div
+                data-testid="tiktok-oembed-fallback"
+                className="pt-4 mt-2 border-t border-[#D1D9E6]/80 space-y-2.5"
+              >
+                <label
+                  htmlFor="tiktok-backup-video-url"
+                  className="block text-xs font-semibold text-[#0B162C]"
+                >
+                  Atau tempel 1 link video publik dari akun ini untuk verifikasi cepat
+                </label>
+                <div className="flex flex-col sm:flex-row sm:items-center gap-3">
+                  <input
+                    id="tiktok-backup-video-url"
+                    type="url"
+                    value={backupVideoUrl}
+                    onChange={(e) => setBackupVideoUrl(e.target.value)}
+                    placeholder="Contoh: https://www.tiktok.com/@username/video/..."
+                    className="neu-inset flex-1 h-10 px-4 rounded-xl text-sm text-[#0B162C] placeholder:text-[#0B162C]/40 focus:outline-2 focus:outline-[#1F54DE]"
+                  />
+                  <button
+                    type="button"
+                    disabled={verifyingByLink || verifying}
+                    onClick={handleVerifyByLink}
+                    className="neu-btn-navy h-10 px-4 rounded-xl text-xs sm:text-sm font-semibold whitespace-nowrap shrink-0 disabled:opacity-55 cursor-pointer"
+                  >
+                    {verifyingByLink ? 'Memverifikasi...' : 'Verifikasi via Link'}
+                  </button>
+                </div>
               </div>
             )}
           </div>

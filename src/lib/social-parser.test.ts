@@ -3,11 +3,14 @@ import assert from 'node:assert/strict';
 import {
   checkBioContainsCode,
   detectPlatformFromUrl,
+  doesTikTokOembedMatchUsername,
   extractInstagramVideosFromHtml,
+  extractTikTokBioFromHtml,
   extractTikTokVideosFromHtml,
   extractVideoIdFromUrl,
   extractYouTubeVideosFromHtml,
   parseHumanCount,
+  parseTikTokVideoHtml,
   parseYouTubeWatchHtml,
 } from './social-parser';
 
@@ -131,5 +134,97 @@ test('extractors apply combined Hashtag and Tag Akun filtering across platforms'
   assert.equal(igMatched.length, 1);
   assert.equal(igMatched[0].video_id, 'ig_C9IgReel1');
 });
+
+test('extractTikTokBioFromHtml and checkBioContainsCode read universal data signature and meta description', () => {
+  const html = `
+    <html>
+      <head><meta name="description" content="Akun Resmi Brand"></head>
+      <body>
+        <script id="__UNIVERSAL_DATA_FOR_REHYDRATION__" type="application/json">
+          {"__DEFAULT_SCOPE__":{"webapp.user-detail":{"userInfo":{"user":{"uniqueId":"brandresmi","signature":"Bisnis & Saham | rv\\u002D7391"}}}}}
+        </script>
+      </body>
+    </html>
+  `;
+  const bio = extractTikTokBioFromHtml(html);
+  assert.match(bio, /Bisnis & Saham/);
+  assert.equal(checkBioContainsCode(html, 'RV-7391'), true);
+  assert.equal(checkBioContainsCode(html, 'rv-7391'), true);
+  assert.equal(checkBioContainsCode(html, 'RV-0000'), false);
+});
+
+test('doesTikTokOembedMatchUsername matches author_unique_id or author_url case-insensitively', () => {
+  assert.equal(
+    doesTikTokOembedMatchUsername(
+      { author_unique_id: 'Insight_Cuan', author_url: 'https://www.tiktok.com/@insight_cuan' },
+      '@insight_cuan'
+    ),
+    true
+  );
+  assert.equal(
+    doesTikTokOembedMatchUsername(
+      { author_url: 'https://www.tiktok.com/@KreatorResmi' },
+      '@kreatorresmi'
+    ),
+    true
+  );
+  assert.equal(
+    doesTikTokOembedMatchUsername(
+      { author_unique_id: 'akun_lain', author_url: 'https://www.tiktok.com/@akun_lain' },
+      '@insight_cuan'
+    ),
+    false
+  );
+});
+
+test('extractTikTokVideosFromHtml parses __UNIVERSAL_DATA_FOR_REHYDRATION__ ItemList and SIGI_STATE', () => {
+  const universalHtml = `
+    <html><body>
+      <script id="__UNIVERSAL_DATA_FOR_REHYDRATION__" type="application/json">
+        {"__DEFAULT_SCOPE__":{"webapp.user-detail":{"itemList":[
+          {"id":"741000111222333","desc":"Tips #saham pemula bareng @mentor_id","createTime":1733500000,"author":{"uniqueId":"tokokita"},"stats":{"playCount":125400}},
+          {"id":"741000111222444","desc":"Vlog kantor","createTime":1733400000,"author":{"uniqueId":"tokokita"},"stats":{"playCount":3200}}
+        ]}}}
+      </script>
+    </body></html>
+  `;
+  const filtered = extractTikTokVideosFromHtml(universalHtml, '@tokokita', '#saham', 'mentor_id');
+  assert.equal(filtered.length, 1);
+  assert.equal(filtered[0].video_id, 'tt_741000111222333');
+  assert.equal(filtered[0].views, 125400);
+  assert.equal(filtered[0].url, 'https://www.tiktok.com/@tokokita/video/741000111222333');
+
+  const sigiHtml = `
+    <script id="SIGI_STATE" type="application/json">
+      {"ItemModule":{"742000111222555":{"id":"742000111222555","desc":"Promo #gajian","createTime":"1733600000","author":"brandku","stats":{"playCount":"88900"}}}}
+    </script>
+  `;
+  const sigiItems = extractTikTokVideosFromHtml(sigiHtml, '@brandku', '#gajian');
+  assert.equal(sigiItems.length, 1);
+  assert.equal(sigiItems[0].views, 88900);
+});
+
+test('parseTikTokVideoHtml extracts playCount, caption, date, and canonical URL from video-detail JSON', () => {
+  const html = `
+    <html><body>
+      <script id="__UNIVERSAL_DATA_FOR_REHYDRATION__" type="application/json">
+        {"__DEFAULT_SCOPE__":{"webapp.video-detail":{"itemInfo":{"itemStruct":{
+          "id":"743000111222666",
+          "desc":"Review lengkap #saham bersama @partner_tt",
+          "createTime":1733700000,
+          "author":{"uniqueId":"kreator_tt"},
+          "stats":{"playCount":456789}
+        }}}}}
+      </script>
+    </body></html>
+  `;
+  const video = parseTikTokVideoHtml(html, 'https://vt.tiktok.com/ZSYshort/');
+  assert.equal(video.video_id, 'tt_743000111222666');
+  assert.equal(video.url, 'https://www.tiktok.com/@kreator_tt/video/743000111222666');
+  assert.equal(video.views, 456789);
+  assert.match(video.caption, /#saham/);
+  assert.match(video.caption, /@partner_tt/);
+});
+
 
 

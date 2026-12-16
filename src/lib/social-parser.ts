@@ -17,16 +17,129 @@ export function decodeHtmlEntities(input: string): string {
     .replace(/&#x2F;/g, '/')
     .replace(/&#x2D;/g, '-')
     .replace(/&#45;/g, '-')
-    .replace(/\\u002F/g, '/')
-    .replace(/\\u0026/g, '&')
+    .replace(/\\u002F/gi, '/')
+    .replace(/\\u0026/gi, '&')
+    .replace(/\\u002D/gi, '-')
     .replace(/\\-/g, '-');
+}
+
+export function extractScriptJsonById(
+  html: string,
+  scriptId: string
+): Record<string, unknown> | null {
+  if (!html || !scriptId) return null;
+  const escapedId = scriptId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const regex = new RegExp(
+    `<script[^>]+id=["']${escapedId}["'][^>]*>([\\s\\S]*?)<\\/script>`,
+    'i'
+  );
+  const match = html.match(regex);
+  if (!match || !match[1]) return null;
+  try {
+    const parsed = JSON.parse(match[1].trim());
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
+}
+
+export function extractTikTokBioFromHtml(html: string): string {
+  if (!html) return '';
+  const parts: string[] = [];
+
+  const metaDesc = extractMetaTag(html, 'description');
+  if (metaDesc) parts.push(metaDesc);
+
+  const ogDesc = extractMetaTag(html, 'og:description');
+  if (ogDesc) parts.push(ogDesc);
+
+  const universalData = extractScriptJsonById(
+    html,
+    '__UNIVERSAL_DATA_FOR_REHYDRATION__'
+  );
+  if (universalData) {
+    const scope = (universalData.__DEFAULT_SCOPE__ ?? universalData) as Record<
+      string,
+      unknown
+    >;
+    const userDetail = scope['webapp.user-detail'] as Record<string, unknown> | undefined;
+    const userInfo = userDetail?.userInfo as Record<string, unknown> | undefined;
+    const userObj = userInfo?.user as Record<string, unknown> | undefined;
+    if (typeof userObj?.signature === 'string' && userObj.signature.trim()) {
+      parts.push(userObj.signature.trim());
+    }
+  }
+
+  const sigMatch = html.match(/"signature"\s*:\s*"((?:[^"\\]|\\.)*)"/);
+  if (sigMatch && sigMatch[1]) {
+    parts.push(decodeHtmlEntities(sigMatch[1]));
+  }
+
+  return parts.join('\n').trim();
+}
+
+export function isTikTokBlockedHtml(html: string, status: number): boolean {
+  if (status === 403 || status === 429) return true;
+  if (!html || html.trim().length < 400) return true;
+  const lower = html.toLowerCase();
+  if (
+    (lower.includes('captcha') || lower.includes('verify-center')) &&
+    !html.includes('webapp.user-detail') &&
+    !extractMetaTag(html, 'description')
+  ) {
+    return true;
+  }
+  const hasUniversalUser = Boolean(
+    extractScriptJsonById(html, '__UNIVERSAL_DATA_FOR_REHYDRATION__')
+  );
+  const hasMetaDesc = Boolean(
+    extractMetaTag(html, 'description') || extractMetaTag(html, 'og:description')
+  );
+  return !hasUniversalUser && !hasMetaDesc && !lower.includes('tiktok');
+}
+
+export function doesTikTokOembedMatchUsername(
+  oembed: { author_unique_id?: string; author_url?: string },
+  registeredUsername: string
+): boolean {
+  const targetHandle = registeredUsername.trim().replace(/^@+/, '').toLowerCase();
+  if (!targetHandle) return false;
+
+  const uniqueId = (oembed.author_unique_id ?? '')
+    .trim()
+    .replace(/^@+/, '')
+    .toLowerCase();
+  if (uniqueId && uniqueId === targetHandle) {
+    return true;
+  }
+
+  if (oembed.author_url) {
+    try {
+      const parsed = new URL(oembed.author_url);
+      const firstSeg = parsed.pathname.split('/').filter(Boolean)[0] ?? '';
+      const urlHandle = firstSeg.replace(/^@+/, '').toLowerCase();
+      if (urlHandle && urlHandle === targetHandle) {
+        return true;
+      }
+    } catch {
+      // ignore invalid author_url
+    }
+  }
+
+  return false;
 }
 
 export function checkBioContainsCode(html: string, code: string): boolean {
   if (!html || !code) return false;
   const normalizedCode = code.trim().toUpperCase();
   const decoded = decodeHtmlEntities(html).toUpperCase();
-  return decoded.includes(normalizedCode);
+  if (decoded.includes(normalizedCode)) return true;
+
+  const tikTokBio = extractTikTokBioFromHtml(html);
+  if (tikTokBio && decodeHtmlEntities(tikTokBio).toUpperCase().includes(normalizedCode)) {
+    return true;
+  }
+  return false;
 }
 
 export function parseHumanCount(raw: string | number | undefined | null): number {
@@ -221,6 +334,52 @@ export function parseYouTubeWatchHtml(html: string, url: string): VideoItem {
   });
 }
 
+interface TikTokRawItem {
+  id?: string | number;
+  desc?: string;
+  createTime?: string | number;
+  author?: { uniqueId?: string } | string;
+  stats?: { playCount?: number | string };
+  statsV2?: { playCount?: number | string };
+  textExtra?: Array<{ hashtagName?: string; userUniqueId?: string }>;
+}
+
+function collectTikTokItemsFromJson(node: unknown, out: TikTokRawItem[], depth = 0): void {
+  if (!node || typeof node !== 'object' || depth > 10) return;
+
+  if (Array.isArray(node)) {
+    for (const entry of node) {
+      collectTikTokItemsFromJson(entry, out, depth + 1);
+    }
+    return;
+  }
+
+  const obj = node as Record<string, unknown>;
+  if (
+    (typeof obj.id === 'string' || typeof obj.id === 'number') &&
+    typeof obj.desc === 'string' &&
+    (obj.stats !== undefined || obj.statsV2 !== undefined)
+  ) {
+    out.push(obj as unknown as TikTokRawItem);
+    return;
+  }
+
+  for (const key of Object.keys(obj)) {
+    collectTikTokItemsFromJson(obj[key], out, depth + 1);
+  }
+}
+
+function buildTikTokSearchableText(item: TikTokRawItem, caption: string): string {
+  const extraTokens: string[] = [];
+  if (Array.isArray(item.textExtra)) {
+    for (const extra of item.textExtra) {
+      if (extra?.hashtagName) extraTokens.push(`#${extra.hashtagName.replace(/^#+/, '')}`);
+      if (extra?.userUniqueId) extraTokens.push(`@${extra.userUniqueId.replace(/^@+/, '')}`);
+    }
+  }
+  return `${caption} ${extraTokens.join(' ')}`.trim();
+}
+
 export function extractTikTokVideosFromHtml(
   html: string,
   username: string,
@@ -231,9 +390,93 @@ export function extractTikTokVideosFromHtml(
   const seen = new Set<string>();
   const cleanHandle = username.replace(/^@+/, '');
 
-  // Look for TikTok item JSON objects embedded in __UNIVERSAL_DATA_FOR_REHYDRATION__ or SIGI_STATE
+  // 1. Structured JSON parsing from __UNIVERSAL_DATA_FOR_REHYDRATION__ and SIGI_STATE
+  const rawItems: TikTokRawItem[] = [];
+  const universalData = extractScriptJsonById(
+    html,
+    '__UNIVERSAL_DATA_FOR_REHYDRATION__'
+  );
+  if (universalData) {
+    const scope = (universalData.__DEFAULT_SCOPE__ ?? universalData) as Record<
+      string,
+      unknown
+    >;
+    const userDetail = scope['webapp.user-detail'] as Record<string, unknown> | undefined;
+    if (userDetail) {
+      collectTikTokItemsFromJson(
+        userDetail.itemList ?? userDetail.ItemList ?? userDetail,
+        rawItems
+      );
+    } else {
+      collectTikTokItemsFromJson(scope, rawItems);
+    }
+  }
+
+  const sigiState = extractScriptJsonById(html, 'SIGI_STATE');
+  if (sigiState) {
+    const itemModule = sigiState.ItemModule as Record<string, TikTokRawItem> | undefined;
+    if (itemModule && typeof itemModule === 'object') {
+      for (const item of Object.values(itemModule)) {
+        if (item && typeof item === 'object') rawItems.push(item);
+      }
+    }
+    if (sigiState.ItemList) {
+      collectTikTokItemsFromJson(sigiState.ItemList, rawItems);
+    }
+  }
+
+  for (const item of rawItems) {
+    if (results.length >= MAX_VIDEO_RESULTS) break;
+    const rawId = String(item.id ?? '').trim();
+    if (!/^\d{8,25}$/.test(rawId)) continue;
+
+    const videoId = `tt_${rawId}`;
+    if (seen.has(videoId)) continue;
+    seen.add(videoId);
+
+    const authorHandle =
+      typeof item.author === 'object' && item.author?.uniqueId
+        ? item.author.uniqueId.replace(/^@+/, '')
+        : typeof item.author === 'string' && item.author.trim()
+        ? item.author.replace(/^@+/, '')
+        : cleanHandle;
+
+    const caption = decodeHtmlEntities(item.desc ?? '') || `Video TikTok @${authorHandle}`;
+    const searchable = buildTikTokSearchableText(item, caption);
+    if (!matchesVideoFilters(searchable, keyword, tagAccount)) continue;
+
+    const rawPlayCount = item.stats?.playCount ?? item.statsV2?.playCount ?? 0;
+    const views =
+      typeof rawPlayCount === 'number'
+        ? Math.max(0, Math.round(rawPlayCount))
+        : parseInt(String(rawPlayCount), 10) || 0;
+    const createTs =
+      typeof item.createTime === 'number'
+        ? item.createTime
+        : parseInt(String(item.createTime ?? ''), 10);
+    const date = Number.isFinite(createTs) && createTs > 0
+      ? formatDateYmd(createTs)
+      : formatDateYmd(null);
+
+    results.push(
+      makeVideoItem({
+        video_id: videoId,
+        platform: 'TikTok',
+        date,
+        url: `https://www.tiktok.com/@${authorHandle}/video/${rawId}`,
+        caption,
+        views,
+      })
+    );
+  }
+
+  if (results.length > 0) {
+    return results.slice(0, MAX_VIDEO_RESULTS);
+  }
+
+  // 2. Fallback regex scan for partial HTML snippets
   const itemRegex =
-    /"id"\s*:\s*"(\d{10,25})"[\s\S]{0,1200}?"desc"\s*:\s*"((?:[^"\\]|\\.)*)"[\s\S]{0,1200}?"playCount"\s*:\s*(\d+)/g;
+    /"id"\s*:\s*"(\d{10,25})"[\s\S]{0,1200}?"desc"\s*:\s*"((?:[^"\\]|\\.)*)"[\s\S]{0,1200}?"playCount"\s*:\s*"?(\d+)"?/g;
   let match: RegExpExecArray | null;
 
   while ((match = itemRegex.exec(html)) !== null && results.length < MAX_VIDEO_RESULTS) {
@@ -270,12 +513,85 @@ export function extractTikTokVideosFromHtml(
 }
 
 export function parseTikTokVideoHtml(html: string, url: string): VideoItem {
-  const videoId = extractVideoIdFromUrl('TikTok', url);
+  let canonicalUrl = url;
+  let videoId = extractVideoIdFromUrl('TikTok', url);
   const ogDesc = extractMetaTag(html, 'og:description');
   const ogTitle = extractMetaTag(html, 'og:title');
 
+  // Prefer structured JSON from __UNIVERSAL_DATA_FOR_REHYDRATION__ or SIGI_STATE
+  let structuredItem: TikTokRawItem | null = null;
+  const universalData = extractScriptJsonById(
+    html,
+    '__UNIVERSAL_DATA_FOR_REHYDRATION__'
+  );
+  if (universalData) {
+    const scope = (universalData.__DEFAULT_SCOPE__ ?? universalData) as Record<
+      string,
+      unknown
+    >;
+    const videoDetail = scope['webapp.video-detail'] as Record<string, unknown> | undefined;
+    const itemInfo = videoDetail?.itemInfo as Record<string, unknown> | undefined;
+    const itemStruct = itemInfo?.itemStruct as TikTokRawItem | undefined;
+    if (itemStruct && typeof itemStruct === 'object') {
+      structuredItem = itemStruct;
+    }
+  }
+
+  if (!structuredItem) {
+    const sigiState = extractScriptJsonById(html, 'SIGI_STATE');
+    const itemModule = sigiState?.ItemModule as Record<string, TikTokRawItem> | undefined;
+    if (itemModule && typeof itemModule === 'object') {
+      const first = Object.values(itemModule)[0];
+      if (first && typeof first === 'object') {
+        structuredItem = first;
+      }
+    }
+  }
+
+  if (structuredItem) {
+    const rawId = String(structuredItem.id ?? '').trim();
+    if (/^\d{8,25}$/.test(rawId)) {
+      videoId = `tt_${rawId}`;
+      const authorHandle =
+        typeof structuredItem.author === 'object' && structuredItem.author?.uniqueId
+          ? structuredItem.author.uniqueId.replace(/^@+/, '')
+          : typeof structuredItem.author === 'string' && structuredItem.author.trim()
+          ? structuredItem.author.replace(/^@+/, '')
+          : '';
+      if (authorHandle) {
+        canonicalUrl = `https://www.tiktok.com/@${authorHandle}/video/${rawId}`;
+      }
+    }
+
+    const baseCaption = decodeHtmlEntities(structuredItem.desc ?? '').trim();
+    const fullCaption = buildTikTokSearchableText(structuredItem, baseCaption);
+    const caption = fullCaption || baseCaption || ogDesc || ogTitle || `Video TikTok (${videoId})`;
+    const rawPlayCount =
+      structuredItem.stats?.playCount ?? structuredItem.statsV2?.playCount ?? 0;
+    const views =
+      typeof rawPlayCount === 'number'
+        ? Math.max(0, Math.round(rawPlayCount))
+        : parseInt(String(rawPlayCount), 10) || parseHumanCount(ogDesc);
+    const createTs =
+      typeof structuredItem.createTime === 'number'
+        ? structuredItem.createTime
+        : parseInt(String(structuredItem.createTime ?? ''), 10);
+
+    return makeVideoItem({
+      video_id: videoId,
+      platform: 'TikTok',
+      date:
+        Number.isFinite(createTs) && createTs > 0
+          ? formatDateYmd(createTs)
+          : formatDateYmd(null),
+      url: canonicalUrl,
+      caption,
+      views,
+    });
+  }
+
   const descMatch = html.match(/"desc"\s*:\s*"((?:[^"\\]|\\.)*)"/);
-  const playCountMatch = html.match(/"playCount"\s*:\s*(\d+)/);
+  const playCountMatch = html.match(/"playCount"\s*:\s*"?(\d+)"?/);
   const createMatch = html.match(/"createTime"\s*:\s*"?(\d{9,12})"?/);
 
   const caption =
@@ -291,7 +607,7 @@ export function parseTikTokVideoHtml(html: string, url: string): VideoItem {
     video_id: videoId,
     platform: 'TikTok',
     date: createMatch ? formatDateYmd(parseInt(createMatch[1], 10)) : formatDateYmd(null),
-    url,
+    url: canonicalUrl,
     caption,
     views,
   });

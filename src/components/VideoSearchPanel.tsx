@@ -1,7 +1,12 @@
 'use client';
 
 import { useState, FormEvent, SyntheticEvent } from 'react';
-import { AccountRecord, VideoItem } from '@/lib/rekap-utils';
+import {
+  AccountRecord,
+  MAX_VIDEO_RESULTS,
+  VideoItem,
+  parseBulkVideoUrls,
+} from '@/lib/rekap-utils';
 
 interface VideoSearchPanelProps {
   connectedAccounts: AccountRecord[];
@@ -80,8 +85,15 @@ export function VideoSearchPanel({
 
   async function handleDirectUrlSubmit(e?: FormEvent | SyntheticEvent) {
     e?.preventDefault();
-    if (!directUrl.trim()) {
-      onSearchError('Tempelkan link video YouTube, TikTok, Instagram, atau Facebook.');
+    const rawText = directUrl.trim();
+    if (!rawText) {
+      onSearchError('Tempelkan minimal satu link video YouTube, TikTok, Instagram, atau Facebook.');
+      return;
+    }
+
+    const parsedUrls = parseBulkVideoUrls(rawText, MAX_VIDEO_RESULTS);
+    if (parsedUrls.length === 0) {
+      onSearchError('Pastikan link video diawali http:// atau https://.');
       return;
     }
 
@@ -94,7 +106,10 @@ export function VideoSearchPanel({
           'X-Requested-With': 'RekapView',
         },
         body: JSON.stringify({
-          directUrl: directUrl.trim(),
+          directUrlsText: rawText,
+          directUrls: parsedUrls,
+          keyword: keyword.trim(),
+          tagAccount: tagAccount.trim(),
           guestLockedIds,
         }),
       });
@@ -205,7 +220,7 @@ export function VideoSearchPanel({
           </div>
         </form>
 
-        {/* Direct Video URL fallback */}
+        {/* Direct Multi-Link Video Input (Up to 50 Links) */}
         <div className="mt-6 pt-5 border-t border-[#D1D9E6]/70">
           <form
             onSubmit={handleDirectUrlSubmit}
@@ -216,15 +231,15 @@ export function VideoSearchPanel({
                 htmlFor="direct-video-url"
                 className="block text-xs font-semibold text-[#0B162C] mb-2"
               >
-                Tambah via Link Video (Alternatif jika profil dibatasi platform)
+                Tambah via Link Video (Hingga {MAX_VIDEO_RESULTS} link sekaligus)
               </label>
-              <input
+              <textarea
                 id="direct-video-url"
-                type="url"
+                rows={2}
                 value={directUrl}
                 onChange={(e) => setDirectUrl(e.target.value)}
-                placeholder="Tempel link video YouTube, TikTok, Instagram Reels, atau Facebook"
-                className="neu-inset w-full h-10 px-4 rounded-xl text-sm text-[#0B162C] placeholder:text-[#0B162C]/40 focus:outline-2 focus:outline-[#1F54DE]"
+                placeholder="Tempel satu atau banyak link video TikTok/YouTube/IG sekaligus (pisahkan dengan Enter atau spasi)..."
+                className="neu-inset w-full px-4 py-2.5 rounded-xl text-sm text-[#0B162C] placeholder:text-[#0B162C]/40 focus:outline-2 focus:outline-[#1F54DE] resize-y min-h-[60px]"
               />
             </div>
 
@@ -232,7 +247,7 @@ export function VideoSearchPanel({
               type="button"
               onClick={handleDirectUrlSubmit}
               disabled={addingDirect}
-              className="neu-btn-secondary h-10 px-5 rounded-xl text-sm font-semibold whitespace-nowrap shrink-0 disabled:opacity-55 cursor-pointer"
+              className="neu-btn-secondary h-11 px-5 rounded-xl text-sm font-semibold whitespace-nowrap shrink-0 disabled:opacity-55 cursor-pointer"
             >
               {addingDirect ? 'Menarik Data...' : 'Tambah Video'}
             </button>

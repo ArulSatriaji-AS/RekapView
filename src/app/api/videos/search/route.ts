@@ -1,8 +1,19 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { initDb } from '@/lib/db';
 import { getSessionFromRequest, isTrustedMutationRequest } from '@/lib/auth';
-import { MAX_VIDEO_RESULTS, Platform, VideoItem, VideoStatus, isValidPlatform } from '@/lib/rekap-utils';
-import { fetchSingleVideoByUrl, searchAccountVideos } from '@/lib/social-fetcher';
+import {
+  MAX_VIDEO_RESULTS,
+  Platform,
+  VideoItem,
+  VideoStatus,
+  isValidPlatform,
+  parseBulkVideoUrls,
+} from '@/lib/rekap-utils';
+import {
+  fetchBulkVideosByUrls,
+  fetchSingleVideoByUrl,
+  searchAccountVideos,
+} from '@/lib/social-fetcher';
 
 export const dynamic = 'force-dynamic';
 
@@ -74,6 +85,8 @@ export async function POST(req: NextRequest) {
       keyword?: string;
       tagAccount?: string;
       directUrl?: string;
+      directUrls?: string[];
+      directUrlsText?: string;
       guestLockedIds?: string[];
     };
 
@@ -85,16 +98,67 @@ export async function POST(req: NextRequest) {
         : []
     );
 
-    // Mode 1: Direct Video Link lookup
-    if (body.directUrl && body.directUrl.trim().length > 0) {
-      const { video, note } = await fetchSingleVideoByUrl(body.directUrl.trim());
-      if (!video) {
+    const keyword = (body.keyword ?? '').trim();
+    const tagAccount = (body.tagAccount ?? '').trim();
+
+    // Mode 1: Bulk or Single Direct Video Link lookup (up to 50 URLs)
+    const rawBulkList = Array.isArray(body.directUrls)
+      ? body.directUrls
+          .filter((u): u is string => typeof u === 'string' && u.trim().length > 0)
+          .slice(0, MAX_VIDEO_RESULTS)
+      : typeof body.directUrlsText === 'string' && body.directUrlsText.trim().length > 0
+      ? parseBulkVideoUrls(body.directUrlsText, MAX_VIDEO_RESULTS)
+      : typeof body.directUrl === 'string' && body.directUrl.trim().length > 0
+      ? parseBulkVideoUrls(body.directUrl, MAX_VIDEO_RESULTS)
+      : [];
+
+    if (
+      rawBulkList.length > 0 ||
+      (typeof body.directUrlsText === 'string' && body.directUrlsText.trim().length > 0)
+    ) {
+      if (rawBulkList.length === 0) {
         return NextResponse.json(
-          { videos: [], error: note || 'Link video tidak valid.' },
+          {
+            videos: [],
+            error:
+              'Masukkan minimal satu link video yang valid (diawali http:// atau https://).',
+          },
           { status: 400 }
         );
       }
-      const lockedVideos = await applyDuplicateLocks([video], userId, guestLockedSet);
+
+      if (rawBulkList.length === 1 && !keyword && !tagAccount) {
+        const { video, note } = await fetchSingleVideoByUrl(rawBulkList[0]);
+        if (!video) {
+          return NextResponse.json(
+            { videos: [], error: note || 'Link video tidak valid.' },
+            { status: 400 }
+          );
+        }
+        const lockedVideos = await applyDuplicateLocks([video], userId, guestLockedSet);
+        return NextResponse.json({ videos: lockedVideos, note });
+      }
+
+      const { videos, invalidCount, filteredOutCount, note } =
+        await fetchBulkVideosByUrls(rawBulkList, keyword, tagAccount);
+
+      if (videos.length === 0 && invalidCount > 0 && filteredOutCount === 0) {
+        return NextResponse.json(
+          {
+            videos: [],
+            error:
+              note ||
+              'Tidak ada link video valid dari YouTube, TikTok, Instagram, atau Facebook.',
+          },
+          { status: 400 }
+        );
+      }
+
+      const lockedVideos = await applyDuplicateLocks(
+        videos.slice(0, MAX_VIDEO_RESULTS),
+        userId,
+        guestLockedSet
+      );
       return NextResponse.json({ videos: lockedVideos, note });
     }
 
@@ -135,8 +199,6 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const keyword = (body.keyword ?? '').trim();
-    const tagAccount = (body.tagAccount ?? '').trim();
     const { videos, note } = await searchAccountVideos(
       platform,
       username,

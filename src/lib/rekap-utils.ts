@@ -250,3 +250,39 @@ export function formatDateYmd(input?: string | number | null): string {
   }
   return d.toISOString().slice(0, 10);
 }
+
+export function parseBulkVideoUrls(
+  raw: string,
+  maxCount: number = MAX_VIDEO_RESULTS
+): string[] {
+  if (!raw || typeof raw !== 'string') return [];
+  const tokens = raw
+    .split(/[\s,]+/)
+    .map((t) => t.trim())
+    .filter((t) => /^https?:\/\//i.test(t));
+
+  const seen = new Set<string>();
+  const unique: string[] = [];
+  for (const token of tokens) {
+    const key = normalizeVideoUrlKey(token);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    unique.push(token);
+    if (unique.length >= maxCount) break;
+  }
+  return unique;
+}
+
+export function normalizeVideoUrlKey(urlString: string): string {
+  const trimmed = (urlString ?? '').trim();
+  try {
+    const parsed = new URL(trimmed);
+    const host = parsed.hostname.toLowerCase().replace(/^www\./, '');
+    const pathname = parsed.pathname.replace(/\/+$/, '');
+    const search = parsed.searchParams.get('v') ? `?v=${parsed.searchParams.get('v')}` : '';
+    return `${host}${pathname}${search}`.toLowerCase();
+  } catch {
+    return trimmed.toLowerCase();
+  }
+}
+

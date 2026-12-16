@@ -1,5 +1,6 @@
 'use client';
 
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { RekapLogo } from './RekapLogo';
 
 interface LandingUser {
@@ -40,6 +41,89 @@ export function LandingPage({
   onOpenAuth,
   onLogout,
 }: LandingPageProps) {
+  const sliderRef = useRef<HTMLElement | null>(null);
+  const cardRefs = useRef<Array<HTMLDivElement | null>>([]);
+  const activeSlideRef = useRef(0);
+  const isPausedRef = useRef(false);
+  const resumeTimerRef = useRef<number | null>(null);
+  const [activeSlide, setActiveSlide] = useState(0);
+
+  const scrollToSlide = useCallback((index: number) => {
+    const container = sliderRef.current;
+    const card = cardRefs.current[index];
+    if (!container || !card) return;
+    if (container.scrollWidth <= container.clientWidth + 4) return;
+
+    const targetLeft =
+      card.offsetLeft - (container.clientWidth - card.clientWidth) / 2;
+    container.scrollTo({
+      left: Math.max(0, targetLeft),
+      behavior: 'smooth',
+    });
+  }, []);
+
+  useEffect(() => {
+    const intervalId = window.setInterval(() => {
+      if (isPausedRef.current) return;
+      const container = sliderRef.current;
+      if (!container || container.scrollWidth <= container.clientWidth + 4) {
+        return;
+      }
+      const nextIndex = (activeSlideRef.current + 1) % FEATURES.length;
+      activeSlideRef.current = nextIndex;
+      setActiveSlide(nextIndex);
+      scrollToSlide(nextIndex);
+    }, 3000);
+
+    return () => {
+      window.clearInterval(intervalId);
+      if (resumeTimerRef.current !== null) {
+        window.clearTimeout(resumeTimerRef.current);
+      }
+    };
+  }, [scrollToSlide]);
+
+  function handlePauseInteraction() {
+    isPausedRef.current = true;
+    if (resumeTimerRef.current !== null) {
+      window.clearTimeout(resumeTimerRef.current);
+      resumeTimerRef.current = null;
+    }
+  }
+
+  function handleResumeInteraction() {
+    if (resumeTimerRef.current !== null) {
+      window.clearTimeout(resumeTimerRef.current);
+    }
+    resumeTimerRef.current = window.setTimeout(() => {
+      isPausedRef.current = false;
+    }, 2500);
+  }
+
+  function handleSliderScroll() {
+    const container = sliderRef.current;
+    if (!container || container.scrollWidth <= container.clientWidth + 4) return;
+
+    const viewportCenter = container.scrollLeft + container.clientWidth / 2;
+    let closestIdx = 0;
+    let closestDist = Infinity;
+
+    cardRefs.current.forEach((card, idx) => {
+      if (!card) return;
+      const cardCenter = card.offsetLeft + card.clientWidth / 2;
+      const dist = Math.abs(cardCenter - viewportCenter);
+      if (dist < closestDist) {
+        closestDist = dist;
+        closestIdx = idx;
+      }
+    });
+
+    if (closestIdx !== activeSlideRef.current) {
+      activeSlideRef.current = closestIdx;
+      setActiveSlide(closestIdx);
+    }
+  }
+
   return (
     <div className="min-h-screen bg-[#F4F6FA] text-[#0B162C] flex flex-col overflow-x-hidden w-full max-w-full">
       {/* Header Landing Page */}
@@ -134,14 +218,24 @@ export function LandingPage({
           </section>
         </div>
 
-        {/* 3 Kartu Keunggulan: Horizontal Swipe Slider di HP, 3 Kolom Sejajar di Desktop */}
+        {/* 3 Kartu Keunggulan: Auto-Slide & Swipe Slider di HP, 3 Kolom Sejajar di Desktop */}
         <section
+          ref={sliderRef}
           aria-label="Keunggulan RekapView"
-          className="mt-8 sm:mt-12 flex flex-row md:grid md:grid-cols-3 overflow-x-auto md:overflow-visible snap-x snap-mandatory gap-4 px-4 md:px-0 pb-4 w-full"
+          onScroll={handleSliderScroll}
+          onTouchStart={handlePauseInteraction}
+          onTouchEnd={handleResumeInteraction}
+          onTouchCancel={handleResumeInteraction}
+          onMouseEnter={handlePauseInteraction}
+          onMouseLeave={handleResumeInteraction}
+          className="mt-8 sm:mt-12 flex flex-row md:grid md:grid-cols-3 overflow-x-auto md:overflow-visible snap-x snap-mandatory gap-4 px-4 md:px-0 pb-4 w-full [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
         >
           {FEATURES.map((feat, idx) => (
             <div
               key={feat.title}
+              ref={(el) => {
+                cardRefs.current[idx] = el;
+              }}
               className="neu-extruded rounded-2xl p-6 sm:p-7 flex flex-col justify-between w-[82vw] max-w-[320px] md:w-auto md:max-w-none shrink-0 snap-center"
             >
               <div>
@@ -158,6 +252,32 @@ export function LandingPage({
             </div>
           ))}
         </section>
+
+        {/* Indikator Slide Mobile */}
+        <div
+          className="flex md:hidden items-center justify-center gap-2 mt-1"
+          aria-label="Indikator slide keunggulan"
+        >
+          {FEATURES.map((feat, idx) => {
+            const isActive = idx === activeSlide;
+            return (
+              <button
+                key={feat.title}
+                type="button"
+                aria-label={`Tampilkan keunggulan 0${idx + 1}: ${feat.title}`}
+                aria-current={isActive ? 'true' : 'false'}
+                onClick={() => {
+                  activeSlideRef.current = idx;
+                  setActiveSlide(idx);
+                  scrollToSlide(idx);
+                }}
+                className={`h-2 rounded-full transition-all duration-300 cursor-pointer ${
+                  isActive ? 'w-6 bg-[#1F54DE]' : 'w-2 bg-[#0B162C]/20'
+                }`}
+              />
+            );
+          })}
+        </div>
       </main>
     </div>
   );

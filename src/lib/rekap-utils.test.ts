@@ -12,6 +12,8 @@ import {
   matchesVideoFilters,
   normalizeTagAccountTokens,
   normalizeUsername,
+  normalizeVideoUrlKey,
+  parseBulkVideoUrls,
   type VideoItem,
 } from './rekap-utils';
 
@@ -196,6 +198,31 @@ test('applyVideoLockState locks selected videos and unlocks individual videos cl
     totalViews: 1200,
   });
 });
+
+test('parseBulkVideoUrls splits newline/space/comma URLs, deduplicates, and caps at 50', () => {
+  const raw = `
+    https://vt.tiktok.com/ZSYabc123/
+    https://www.tiktok.com/@brand/video/740000111222333
+    https://www.tiktok.com/@brand/video/740000111222333/
+    not-a-url
+    https://www.youtube.com/watch?v=abc123, https://instagram.com/reel/xyz/
+  `;
+  const parsed = parseBulkVideoUrls(raw);
+  assert.equal(parsed.length, 4);
+  assert.equal(parsed[0], 'https://vt.tiktok.com/ZSYabc123/');
+  assert.equal(parsed[3], 'https://instagram.com/reel/xyz/');
+
+  const sixtyLinks = Array.from(
+    { length: 60 },
+    (_, i) => `https://www.tiktok.com/@user/video/740000000000${i}`
+  ).join('\n');
+  assert.equal(parseBulkVideoUrls(sixtyLinks).length, 50);
+  assert.equal(
+    normalizeVideoUrlKey('https://www.tiktok.com/@brand/video/123/'),
+    'tiktok.com/@brand/video/123'
+  );
+});
+
 
 
 

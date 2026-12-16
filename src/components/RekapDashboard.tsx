@@ -8,6 +8,7 @@ import {
   VideoItem,
   VideoStatus,
   applyVideoLockState,
+  normalizeVideoUrlKey,
 } from '@/lib/rekap-utils';
 import { Sidebar, SidebarTab } from './Sidebar';
 import { AccountManager } from './AccountManager';
@@ -326,8 +327,14 @@ export function RekapDashboard({ initialEnvStatus }: RekapDashboardProps) {
     } else {
       setVideos((prev) => {
         const existingMap = new Map(prev.map((v) => [v.video_id, v]));
+        const existingUrls = new Set(prev.map((v) => normalizeVideoUrlKey(v.url)));
         for (const item of incoming) {
+          const urlKey = normalizeVideoUrlKey(item.url);
+          if (existingMap.has(item.video_id) || existingUrls.has(urlKey)) {
+            continue;
+          }
           existingMap.set(item.video_id, item);
+          existingUrls.add(urlKey);
         }
         return Array.from(existingMap.values());
       });

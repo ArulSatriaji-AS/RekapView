@@ -6,7 +6,7 @@ import {
   isValidPlatform,
   normalizeUsername,
 } from '@/lib/rekap-utils';
-import { verifyProfileBioCode } from '@/lib/social-fetcher';
+import { verifyProfileBioCode, verifyTikTokViaOembed } from '@/lib/social-fetcher';
 
 export const dynamic = 'force-dynamic';
 
@@ -21,6 +21,7 @@ export async function POST(req: NextRequest) {
       platform?: string;
       username?: string;
       verification_code?: string;
+      videoUrl?: string;
     };
 
     const session = getSessionFromRequest(req);
@@ -29,6 +30,7 @@ export async function POST(req: NextRequest) {
     let username = typeof body.username === 'string' ? body.username.trim() : '';
     let verificationCode =
       typeof body.verification_code === 'string' ? body.verification_code.trim() : '';
+    const videoUrl = typeof body.videoUrl === 'string' ? body.videoUrl.trim() : '';
 
     let db: Awaited<ReturnType<typeof initDb>> | null = null;
     if (session) {
@@ -54,7 +56,7 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    if (!platform || !username || !verificationCode) {
+    if (!platform || !username || (!verificationCode && !videoUrl)) {
       return NextResponse.json(
         {
           connected: false,
@@ -65,15 +67,40 @@ export async function POST(req: NextRequest) {
     }
 
     const cleanUsername = normalizeUsername(platform, username);
-    const check = await verifyProfileBioCode(platform, cleanUsername, verificationCode);
 
-    if (!check.verified) {
-      return NextResponse.json({
-        connected: false,
-        message:
-          check.reason ||
-          `Kode ${verificationCode} belum ditemukan di bio/deskripsi profil. Pastikan sudah disimpan lalu coba lagi.`,
-      });
+    if (videoUrl) {
+      if (platform !== 'TikTok') {
+        return NextResponse.json(
+          {
+            connected: false,
+            message: 'Verifikasi via link video hanya tersedia untuk akun TikTok.',
+          },
+          { status: 400 }
+        );
+      }
+
+      const oembedCheck = await verifyTikTokViaOembed(cleanUsername, videoUrl);
+      if (!oembedCheck.verified) {
+        return NextResponse.json({
+          connected: false,
+          blocked: true,
+          message:
+            oembedCheck.reason ||
+            'Link video TikTok belum cocok dengan akun yang didaftarkan.',
+        });
+      }
+    } else {
+      const check = await verifyProfileBioCode(platform, cleanUsername, verificationCode);
+
+      if (!check.verified) {
+        return NextResponse.json({
+          connected: false,
+          blocked: Boolean(check.blocked),
+          message:
+            check.reason ||
+            `Kode ${verificationCode} belum ditemukan di bio/deskripsi profil. Pastikan sudah disimpan lalu coba lagi.`,
+        });
+      }
     }
 
     let finalId = targetId > 0 ? targetId : Date.now();
