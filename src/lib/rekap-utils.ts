@@ -263,19 +263,96 @@ export function formatDateYmd(input?: string | number | null): string {
   return d.toISOString().slice(0, 10);
 }
 
+const TIKTOK_BULK_URL_REGEX =
+  /https?:\/\/(?:www\.|vm\.|vt\.)?tiktok\.com\/[^\s"'<>]+/gi;
+const GENERAL_HTTP_URL_REGEX = /https?:\/\/[^\s"'<>]+/gi;
+
+function cleanExtractedUrlToken(rawUrl: string): string {
+  return rawUrl
+    .replace(/&amp;/gi, '&')
+    .replace(/\\u002F/gi, '/')
+    .replace(/\\u0026/gi, '&')
+    .replace(/[),;\\\]"']+$/g, '')
+    .trim();
+}
+
+function isLikelyTikTokVideoUrl(urlString: string): boolean {
+  try {
+    const parsed = new URL(urlString);
+    const host = parsed.hostname.toLowerCase();
+    const path = parsed.pathname.toLowerCase();
+    if (host === 'vm.tiktok.com' || host === 'vt.tiktok.com') {
+      return path.length > 1;
+    }
+    return (
+      /\/(?:video|photo|v)\/\d+/i.test(path) ||
+      /\/t\/[a-z0-9]+/i.test(path) ||
+      /\/embed\/v2\/\d+/i.test(path)
+    );
+  } catch {
+    return false;
+  }
+}
+
 export function parseBulkVideoUrls(
   raw: string,
   maxCount: number = MAX_VIDEO_RESULTS
 ): string[] {
   if (!raw || typeof raw !== 'string') return [];
-  const tokens = raw
-    .split(/[\s,]+/)
-    .map((t) => t.trim())
-    .filter((t) => /^https?:\/\//i.test(t));
+
+  // Normalize escaped slashes/entities commonly found in pasted TikTok HTML/JSON page sources
+  const normalizedInput = raw
+    .replace(/\\u002F/gi, '/')
+    .replace(/\\\//g, '/')
+    .replace(/&amp;/gi, '&');
+
+  const tiktokMatches = normalizedInput.match(TIKTOK_BULK_URL_REGEX) ?? [];
+  const generalMatches = normalizedInput.match(GENERAL_HTTP_URL_REGEX) ?? [];
+
+  const tikTokVideoCandidates: string[] = [];
+  const tikTokFallbackCandidates: string[] = [];
+  const otherSocialCandidates: string[] = [];
+
+  for (const match of tiktokMatches) {
+    const cleaned = cleanExtractedUrlToken(match);
+    if (!isAllowedSocialUrl(cleaned)) continue;
+    if (isLikelyTikTokVideoUrl(cleaned)) {
+      tikTokVideoCandidates.push(cleaned);
+    } else if (!/\.(?:js|css|png|jpe?g|webp|svg|ico|woff2?|json)(?:$|\?)/i.test(cleaned)) {
+      tikTokFallbackCandidates.push(cleaned);
+    }
+  }
+
+  for (const match of generalMatches) {
+    const cleaned = cleanExtractedUrlToken(match);
+    if (!isAllowedSocialUrl(cleaned)) continue;
+    try {
+      const host = new URL(cleaned).hostname.toLowerCase();
+      if (host.includes('tiktok.com')) continue;
+      if (
+        host.includes('youtube.com') ||
+        host.includes('youtu.be') ||
+        host.includes('instagram.com') ||
+        host.includes('facebook.com') ||
+        host.includes('fb.watch')
+      ) {
+        otherSocialCandidates.push(cleaned);
+      }
+    } catch {
+      // ignore invalid URL
+    }
+  }
+
+  // Prefer actual TikTok video/short URLs over generic profile/page links when page source is pasted
+  const orderedTokens = [
+    ...tikTokVideoCandidates,
+    ...otherSocialCandidates,
+    ...(tikTokVideoCandidates.length === 0 ? tikTokFallbackCandidates : []),
+  ];
 
   const seen = new Set<string>();
   const unique: string[] = [];
-  for (const token of tokens) {
+  for (const token of orderedTokens) {
     const key = normalizeVideoUrlKey(token);
     if (seen.has(key)) continue;
     seen.add(key);

@@ -18,12 +18,12 @@ import {
   doesTikTokOembedMatchUsername,
   extractFacebookVideosFromHtml,
   extractInstagramVideosFromHtml,
+  extractTikTokVideoUrlsFromDuckDuckGoHtml,
   extractTikTokVideosFromHtml,
   extractVideoIdFromUrl,
   extractYouTubeVideosFromHtml,
   filterTikWmPostsByAuthor,
   isTikTokBlockedHtml,
-  mapTikTokApiDlPostsToVideos,
   mapTikTokApiDlSingleToCandidate,
   mapTikWmPostsToVideos,
   mergeExtractedCandidates,
@@ -516,7 +516,7 @@ export async function searchAccountVideos(
   username: string,
   keyword?: string,
   tagAccount?: string
-): Promise<{ videos: VideoItem[]; note?: string }> {
+): Promise<{ videos: VideoItem[]; unfilteredVideos?: VideoItem[]; note?: string }> {
   if (platform === 'YouTube') {
     if (process.env.YOUTUBE_API_KEY?.trim()) {
       try {
@@ -558,68 +558,49 @@ export async function searchAccountVideos(
 
   if (platform === 'TikTok') {
     const cleanHandle = username.trim().replace(/^@+/, '').toLowerCase();
-    const tikWmHeaders = {
+    const tikWmPostHeaders: Record<string, string> = {
       'User-Agent': BROWSER_HEADERS['User-Agent'],
       Accept: 'application/json',
+      'Content-Type': 'application/x-www-form-urlencoded',
     };
 
-    // Langkah 1: Ambil secUid profil dari TikWM user/info (fallback StalkUser)
-    let secUid = '';
-    try {
-      const infoUrl = `https://www.tikwm.com/api/user/info?unique_id=${encodeURIComponent(
-        cleanHandle
-      )}`;
-      const infoRes = await fetch(infoUrl, {
-        headers: tikWmHeaders,
-        signal: AbortSignal.timeout(7000),
-      });
-      if (infoRes.ok) {
-        const infoJson = (await infoRes.json()) as {
-          data?: { user?: { secUid?: string; sec_uid?: string } };
-        };
-        secUid =
-          infoJson?.data?.user?.secUid?.trim() ||
-          infoJson?.data?.user?.sec_uid?.trim() ||
-          '';
+    const formatSourceDiag = (
+      resStatus?: number,
+      apiCode?: number,
+      apiMsg?: string,
+      extra?: string
+    ): string => {
+      const parts: string[] = [];
+      if (typeof resStatus === 'number') parts.push(`HTTP ${resStatus}`);
+      if (typeof apiCode === 'number') {
+        const cleanMsg = apiMsg ? `: ${apiMsg.slice(0, 60)}` : '';
+        parts.push(`code=${apiCode}${cleanMsg}`);
       }
-    } catch {
-      // Lanjut ke StalkUser / user/posts tanpa secUid
-    }
+      if (extra) parts.push(extra);
+      return parts.join(', ') || '0 video';
+    };
 
-    if (!secUid) {
-      try {
-        const tiktokDl = await getTikTokApiDl();
-        if (tiktokDl.StalkUser) {
-          const stalkRes = await withTimeout(tiktokDl.StalkUser(cleanHandle), 5000);
-          if (stalkRes?.status === 'success' && stalkRes.result?.user?.secUid) {
-            secUid = stalkRes.result.user.secUid.trim();
-          }
-        }
-      } catch {
-        // Lanjut ke Langkah 2
-      }
-    }
-
-    // Langkah 2: Tarik video profil via secUid + unique_id (fallback GetUserPosts)
+    // Sumber A: TikWM POST User Posts
+    let diagA = 'tidak dijalankan';
     let profileRawPosts: TikWmVideoRecord[] = [];
     try {
-      const postsParams = new URLSearchParams({
+      const bodyA = new URLSearchParams({
         unique_id: cleanHandle,
         count: String(MAX_VIDEO_RESULTS),
-      });
-      if (secUid) {
-        postsParams.set('secUid', secUid);
-      }
+        cursor: '0',
+      }).toString();
 
-      const tikWmUrl = `https://www.tikwm.com/api/user/posts?${postsParams.toString()}`;
-      const tikWmRes = await fetch(tikWmUrl, {
-        headers: tikWmHeaders,
+      const tikWmRes = await fetch('https://www.tikwm.com/api/user/posts', {
+        method: 'POST',
+        headers: tikWmPostHeaders,
+        body: bodyA,
         signal: AbortSignal.timeout(9500),
       });
 
       if (tikWmRes.ok) {
         const tikWmJson = (await tikWmRes.json()) as {
           code?: number;
+          msg?: string;
           data?: { videos?: TikWmVideoRecord[] } | TikWmVideoRecord[];
         };
         profileRawPosts = Array.isArray(tikWmJson.data)
@@ -627,9 +608,18 @@ export async function searchAccountVideos(
           : Array.isArray(tikWmJson.data?.videos)
           ? tikWmJson.data.videos
           : [];
+        diagA = formatSourceDiag(
+          tikWmRes.status,
+          tikWmJson.code,
+          tikWmJson.msg,
+          `${profileRawPosts.length} video`
+        );
+      } else {
+        diagA = formatSourceDiag(tikWmRes.status, undefined, undefined, 'gagal');
       }
-    } catch {
-      // Lanjut ke fallback @tobyg74/tiktok-api-dl GetUserPosts
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'gangguan jaringan';
+      diagA = `error (${msg.slice(0, 60)})`;
     }
 
     if (profileRawPosts.length > 0) {
@@ -639,74 +629,42 @@ export async function searchAccountVideos(
         keyword,
         tagAccount
       ).slice(0, MAX_VIDEO_RESULTS);
+      const unfilteredVideos =
+        videos.length === 0
+          ? mapTikWmPostsToVideos(profileRawPosts, cleanHandle).slice(0, MAX_VIDEO_RESULTS)
+          : undefined;
 
       return {
         videos,
+        unfilteredVideos,
         note:
           videos.length === 0
-            ? `Ditemukan ${profileRawPosts.length} video di akun @${cleanHandle}, namun tidak ada yang cocok dengan filter hashtag/tag akun tersebut.`
+            ? `Berhasil membaca ${profileRawPosts.length} video dari akun @${cleanHandle}, namun tidak ada yang cocok dengan filter hashtag/tag akun.`
             : undefined,
       };
     }
 
-    try {
-      const tiktokDl = await getTikTokApiDl();
-      if (tiktokDl.GetUserPosts) {
-        const dlRes = await withTimeout(
-          tiktokDl.GetUserPosts(cleanHandle, { postLimit: MAX_VIDEO_RESULTS }),
-          6500
-        );
-        if (
-          dlRes?.status === 'success' &&
-          Array.isArray(dlRes.result) &&
-          dlRes.result.length > 0
-        ) {
-          const videos = mapTikTokApiDlPostsToVideos(
-            dlRes.result,
-            cleanHandle,
-            keyword,
-            tagAccount
-          ).slice(0, MAX_VIDEO_RESULTS);
-
-          return {
-            videos,
-            note:
-              videos.length === 0
-                ? `Ditemukan ${dlRes.result.length} video di akun @${cleanHandle}, namun tidak ada yang cocok dengan filter hashtag/tag akun tersebut.`
-                : undefined,
-          };
-        }
-      }
-    } catch {
-      // Lanjut ke Langkah 3
-    }
-
-    // Langkah 3: Fallback pencarian keyword terbuka TikWM jika endpoint profil dibatasi/kosong
-    const keywordTokens = (keyword ?? '')
-      .split(/[\s,;]+/)
-      .map((t) => t.trim())
-      .filter((t) => t.length > 0 && t !== '#');
-    const firstKeyword = keywordTokens[0] ?? '';
-
-    const searchQueries: string[] = [];
-    const primaryQuery = [cleanHandle, firstKeyword].filter(Boolean).join(' ').trim();
-    if (primaryQuery) searchQueries.push(primaryQuery);
-    if (firstKeyword) searchQueries.push(cleanHandle);
-
+    // Sumber B: TikWM POST Feed Search (strictly filtered by author.unique_id === cleanHandle)
+    let diagB = 'tidak dijalankan';
     let authorMatchedPosts: TikWmVideoRecord[] = [];
-    for (const q of searchQueries) {
-      try {
-        const searchUrl = `https://www.tikwm.com/api/feed/search?keywords=${encodeURIComponent(
-          q
-        )}&count=${MAX_VIDEO_RESULTS}`;
-        const searchRes = await fetch(searchUrl, {
-          headers: tikWmHeaders,
-          signal: AbortSignal.timeout(9500),
-        });
-        if (!searchRes.ok) continue;
+    try {
+      const bodyB = new URLSearchParams({
+        keywords: cleanHandle,
+        count: String(MAX_VIDEO_RESULTS),
+        cursor: '0',
+      }).toString();
 
+      const searchRes = await fetch('https://www.tikwm.com/api/feed/search', {
+        method: 'POST',
+        headers: tikWmPostHeaders,
+        body: bodyB,
+        signal: AbortSignal.timeout(9500),
+      });
+
+      if (searchRes.ok) {
         const searchJson = (await searchRes.json()) as {
           code?: number;
+          msg?: string;
           data?: { videos?: TikWmVideoRecord[] } | TikWmVideoRecord[];
         };
         const rawSearchPosts = Array.isArray(searchJson.data)
@@ -714,15 +672,19 @@ export async function searchAccountVideos(
           : Array.isArray(searchJson.data?.videos)
           ? searchJson.data.videos
           : [];
-
-        const matchedByAuthor = filterTikWmPostsByAuthor(rawSearchPosts, cleanHandle);
-        if (matchedByAuthor.length > 0) {
-          authorMatchedPosts = matchedByAuthor;
-          break;
-        }
-      } catch {
-        // Coba query cadangan berikutnya
+        authorMatchedPosts = filterTikWmPostsByAuthor(rawSearchPosts, cleanHandle);
+        diagB = formatSourceDiag(
+          searchRes.status,
+          searchJson.code,
+          searchJson.msg,
+          `total ${rawSearchPosts.length}, cocok @${cleanHandle}: ${authorMatchedPosts.length}`
+        );
+      } else {
+        diagB = formatSourceDiag(searchRes.status, undefined, undefined, 'gagal');
       }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'gangguan jaringan';
+      diagB = `error (${msg.slice(0, 60)})`;
     }
 
     if (authorMatchedPosts.length > 0) {
@@ -732,24 +694,142 @@ export async function searchAccountVideos(
         keyword,
         tagAccount
       ).slice(0, MAX_VIDEO_RESULTS);
+      const unfilteredVideos =
+        videos.length === 0
+          ? mapTikWmPostsToVideos(authorMatchedPosts, cleanHandle).slice(0, MAX_VIDEO_RESULTS)
+          : undefined;
 
       return {
         videos,
+        unfilteredVideos,
         note:
           videos.length === 0
-            ? `Ditemukan ${authorMatchedPosts.length} video di akun @${cleanHandle}, namun tidak ada yang cocok dengan filter hashtag/tag akun tersebut.`
+            ? `Berhasil membaca ${authorMatchedPosts.length} video dari akun @${cleanHandle}, namun tidak ada yang cocok dengan filter hashtag/tag akun.`
             : undefined,
       };
     }
+
+    // Sumber C: Web Index Link Discovery (DuckDuckGo HTML) + Parallel Single-Video Resolver
+    let diagC = 'tidak dijalankan';
+    try {
+      const ddgQuery = `site:tiktok.com/@${cleanHandle}/video`;
+      const ddgUrl = `https://html.duckduckgo.com/html/?q=${encodeURIComponent(ddgQuery)}`;
+      const ddgRes = await fetch(ddgUrl, {
+        headers: {
+          'User-Agent': BROWSER_HEADERS['User-Agent'],
+          Accept: BROWSER_HEADERS.Accept,
+          'Accept-Language': BROWSER_HEADERS['Accept-Language'],
+        },
+        signal: AbortSignal.timeout(9500),
+      });
+
+      if (ddgRes.ok) {
+        const ddgHtml = await ddgRes.text();
+        const discoveredUrls = extractTikTokVideoUrlsFromDuckDuckGoHtml(
+          ddgHtml,
+          cleanHandle,
+          MAX_VIDEO_RESULTS
+        );
+
+        if (discoveredUrls.length > 0) {
+          const settled = await Promise.allSettled(
+            discoveredUrls.map((videoUrl) => fetchSingleVideoByUrl(videoUrl))
+          );
+
+          const seenIds = new Set<string>();
+          const resolvedEntries: Array<{ video: VideoItem; searchableText: string }> = [];
+          for (const outcome of settled) {
+            if (outcome.status === 'fulfilled' && outcome.value.video) {
+              const entry = outcome.value;
+              if (seenIds.has(entry.video!.video_id)) continue;
+              seenIds.add(entry.video!.video_id);
+              resolvedEntries.push({
+                video: entry.video!,
+                searchableText: entry.searchableText ?? entry.video!.caption,
+              });
+            }
+          }
+
+          diagC = `HTTP ${ddgRes.status}, ${discoveredUrls.length} URL ditemukan, ${resolvedEntries.length} teresolusi`;
+
+          if (resolvedEntries.length > 0) {
+            const hasFilter = Boolean(keyword?.trim() || tagAccount?.trim());
+            const allResolved = resolvedEntries
+              .map((item) => item.video)
+              .slice(0, MAX_VIDEO_RESULTS);
+            const matchedResolved = hasFilter
+              ? resolvedEntries
+                  .filter((item) =>
+                    matchesVideoFilters(item.searchableText, keyword, tagAccount)
+                  )
+                  .map((item) => item.video)
+                  .slice(0, MAX_VIDEO_RESULTS)
+              : allResolved;
+
+            return {
+              videos: matchedResolved,
+              unfilteredVideos: matchedResolved.length === 0 ? allResolved : undefined,
+              note:
+                matchedResolved.length === 0
+                  ? `Berhasil membaca ${allResolved.length} video dari akun @${cleanHandle}, namun tidak ada yang cocok dengan filter hashtag/tag akun.`
+                  : undefined,
+            };
+          }
+        } else {
+          diagC = `HTTP ${ddgRes.status}, 0 URL video terindeks`;
+        }
+      } else {
+        diagC = `HTTP ${ddgRes.status}`;
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'gangguan jaringan';
+      diagC = `error (${msg.slice(0, 60)})`;
+    }
+
+    // Cadangan terakhir: coba HTML profil TikTok langsung; bila tetap kosong, kembalikan diagnostik spesifik A/B/C
+    let diagHtml = '';
+    try {
+      const baseProfileUrl = buildProfileUrl('TikTok', username);
+      const { ok, status, text } = await safeFetchText(
+        `${baseProfileUrl}?lang=id-ID&t=${Date.now()}`
+      );
+      if (ok && text) {
+        const htmlAll = extractTikTokVideosFromHtml(text, username);
+        if (htmlAll.length > 0) {
+          const htmlFiltered = extractTikTokVideosFromHtml(
+            text,
+            username,
+            keyword,
+            tagAccount
+          ).slice(0, MAX_VIDEO_RESULTS);
+          return {
+            videos: htmlFiltered,
+            unfilteredVideos:
+              htmlFiltered.length === 0 ? htmlAll.slice(0, MAX_VIDEO_RESULTS) : undefined,
+            note:
+              htmlFiltered.length === 0
+                ? `Berhasil membaca ${htmlAll.length} video dari akun @${cleanHandle}, namun tidak ada yang cocok dengan filter hashtag/tag akun.`
+                : undefined,
+          };
+        }
+        diagHtml = `HTML profil HTTP ${status} (0 video terbaca)`;
+      } else {
+        diagHtml = `HTML profil HTTP ${status}`;
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'dibatasi';
+      diagHtml = `HTML profil error (${msg.slice(0, 50)})`;
+    }
+
+    return {
+      videos: [],
+      note: `Gagal menarik video @${cleanHandle} otomatis. Diagnostik — Sumber A (TikWM POST Posts): ${diagA} | Sumber B (TikWM POST Search): ${diagB} | Sumber C (Web Index): ${diagC} | ${diagHtml}. Gunakan kolom "Tambah via Link Video" di bawah (mendukung tempel teks/page source).`,
+    };
   }
 
-  // TikTok HTML fallback, Instagram, Facebook public scraper
+  // Instagram & Facebook public scraper
   try {
-    const baseProfileUrl = buildProfileUrl(platform, username);
-    const profileUrl =
-      platform === 'TikTok'
-        ? `${baseProfileUrl}?lang=id-ID&t=${Date.now()}`
-        : baseProfileUrl;
+    const profileUrl = buildProfileUrl(platform, username);
     const { ok, text } = await safeFetchText(profileUrl);
 
     if (!ok) {
@@ -760,9 +840,7 @@ export async function searchAccountVideos(
     }
 
     let videos: VideoItem[] = [];
-    if (platform === 'TikTok') {
-      videos = extractTikTokVideosFromHtml(text, username, keyword, tagAccount);
-    } else if (platform === 'Instagram') {
+    if (platform === 'Instagram') {
       videos = extractInstagramVideosFromHtml(text, username, keyword, tagAccount);
     } else if (platform === 'Facebook') {
       videos = extractFacebookVideosFromHtml(text, username, keyword, tagAccount);

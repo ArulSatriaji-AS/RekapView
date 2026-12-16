@@ -199,7 +199,7 @@ test('applyVideoLockState locks selected videos and unlocks individual videos cl
   });
 });
 
-test('parseBulkVideoUrls splits newline/space/comma URLs, deduplicates, and caps at 50', () => {
+test('parseBulkVideoUrls splits newline/space/comma URLs, extracts from HTML/page source, deduplicates, and caps at 50', () => {
   const raw = `
     https://vt.tiktok.com/ZSYabc123/
     https://www.tiktok.com/@brand/video/740000111222333
@@ -211,6 +211,21 @@ test('parseBulkVideoUrls splits newline/space/comma URLs, deduplicates, and caps
   assert.equal(parsed.length, 4);
   assert.equal(parsed[0], 'https://vt.tiktok.com/ZSYabc123/');
   assert.equal(parsed[3], 'https://instagram.com/reel/xyz/');
+
+  const messyHtmlPageSource = `
+    <script src="https://www.tiktok.com/static/app.js"></script>
+    <a href="https://www.tiktok.com/@kreator/video/74888111222333?is_from_webapp=1&amp;sender_device=pc">Video 1</a>
+    {"shareUrl":"https:\\u002F\\u002Fwww.tiktok.com\\u002F@kreator\\u002Fvideo\\u002F74888111222444"}
+    Check link ini: https://vm.tiktok.com/ZSYshort99/ dan https://www.tiktok.com/@kreator/video/74888111222333
+  `;
+  const fromHtml = parseBulkVideoUrls(messyHtmlPageSource);
+  assert.equal(fromHtml.length, 3);
+  assert.equal(
+    fromHtml[0],
+    'https://www.tiktok.com/@kreator/video/74888111222333?is_from_webapp=1&sender_device=pc'
+  );
+  assert.equal(fromHtml[1], 'https://www.tiktok.com/@kreator/video/74888111222444');
+  assert.equal(fromHtml[2], 'https://vm.tiktok.com/ZSYshort99/');
 
   const sixtyLinks = Array.from(
     { length: 60 },

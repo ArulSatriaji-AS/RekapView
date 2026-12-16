@@ -12,7 +12,12 @@ interface VideoSearchPanelProps {
   connectedAccounts: AccountRecord[];
   guestLockedIds?: string[];
   searching: boolean;
-  onSearchResults: (videos: VideoItem[], mode: 'replace' | 'append', note?: string) => void;
+  onSearchResults: (
+    videos: VideoItem[],
+    mode: 'replace' | 'append',
+    note?: string,
+    unfilteredVideos?: VideoItem[]
+  ) => void;
   onSearchStart: () => void;
   onSearchError: (message: string) => void;
 }
@@ -48,8 +53,11 @@ export function VideoSearchPanel({
     const selectedAccount = connectedAccounts.find(
       (a) => String(a.id) === effectiveAccountId
     );
+    const trimmedKeyword = keyword.trim();
+    const trimmedTagAccount = tagAccount.trim();
 
     onSearchStart();
+
     try {
       const res = await fetch('/api/videos/search', {
         method: 'POST',
@@ -61,23 +69,32 @@ export function VideoSearchPanel({
           accountId: Number(effectiveAccountId),
           platform: selectedAccount?.platform,
           username: selectedAccount?.username,
-          keyword: keyword.trim(),
-          tagAccount: tagAccount.trim(),
+          keyword: trimmedKeyword,
+          tagAccount: trimmedTagAccount,
           guestLockedIds,
         }),
       });
-      const data = (await res.json()) as {
+      const serverData = (await res.json().catch(() => ({}))) as {
         videos?: VideoItem[];
+        unfilteredVideos?: VideoItem[];
         note?: string;
         error?: string;
       };
 
-      if (!res.ok || data.error) {
-        onSearchError(data.error || 'Gagal mencari video.');
+      if (!res.ok || serverData.error) {
+        onSearchError(serverData.error || `Gagal mencari video (HTTP ${res.status}).`);
         return;
       }
 
-      onSearchResults(data.videos ?? [], 'replace', data.note);
+      const serverVideos = serverData.videos ?? [];
+      const serverUnfiltered = serverData.unfilteredVideos ?? [];
+
+      onSearchResults(
+        serverVideos,
+        'replace',
+        serverData.note,
+        serverUnfiltered.length > 0 ? serverUnfiltered : undefined
+      );
     } catch {
       onSearchError('Gagal menghubungi server saat mencari video.');
     }
@@ -87,13 +104,17 @@ export function VideoSearchPanel({
     e?.preventDefault();
     const rawText = directUrl.trim();
     if (!rawText) {
-      onSearchError('Tempelkan minimal satu link video YouTube, TikTok, Instagram, atau Facebook.');
+      onSearchError(
+        'Tempelkan minimal satu link video (atau teks/page source) YouTube, TikTok, Instagram, atau Facebook.'
+      );
       return;
     }
 
     const parsedUrls = parseBulkVideoUrls(rawText, MAX_VIDEO_RESULTS);
     if (parsedUrls.length === 0) {
-      onSearchError('Pastikan link video diawali http:// atau https://.');
+      onSearchError(
+        'Tidak ditemukan link video yang valid (pastikan diawali http:// atau https://).'
+      );
       return;
     }
 
@@ -106,7 +127,6 @@ export function VideoSearchPanel({
           'X-Requested-With': 'RekapView',
         },
         body: JSON.stringify({
-          directUrlsText: rawText,
           directUrls: parsedUrls,
           keyword: keyword.trim(),
           tagAccount: tagAccount.trim(),
@@ -238,7 +258,7 @@ export function VideoSearchPanel({
                 rows={2}
                 value={directUrl}
                 onChange={(e) => setDirectUrl(e.target.value)}
-                placeholder="Tempel satu atau banyak link video TikTok/YouTube/IG sekaligus (pisahkan dengan Enter atau spasi)..."
+                placeholder="Tempel link video atau teks/page source profil TikTok (hingga 50 link sekaligus)..."
                 className="neu-inset w-full px-4 py-2.5 rounded-xl text-sm text-[#0B162C] placeholder:text-[#0B162C]/40 focus:outline-2 focus:outline-[#1F54DE] resize-y min-h-[60px]"
               />
             </div>

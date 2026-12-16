@@ -17,6 +17,8 @@ interface VideoResultsTableProps {
   unlockingVideoId?: string | null;
   resetting?: boolean;
   statusMessage: { type: 'info' | 'error' | 'success'; text: string } | null;
+  fallbackAllVideos?: VideoItem[];
+  onShowAllFallbackVideos?: () => void;
   onToggleSelect: (videoId: string) => void;
   onToggleSelectAll: () => void;
   onUpdateVideoField: (
@@ -40,6 +42,8 @@ export function VideoResultsTable({
   unlockingVideoId = null,
   resetting = false,
   statusMessage,
+  fallbackAllVideos = [],
+  onShowAllFallbackVideos,
   onToggleSelect,
   onToggleSelectAll,
   onUpdateVideoField,
@@ -60,7 +64,7 @@ export function VideoResultsTable({
       {statusMessage && (
         <div
           role="status"
-          className={`neu-extruded-sm rounded-2xl px-5 py-3.5 text-sm font-medium ${
+          className={`neu-extruded-sm rounded-2xl px-5 py-3.5 text-sm font-medium flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
             statusMessage.type === 'error'
               ? 'text-[#B91C1C]'
               : statusMessage.type === 'success'
@@ -68,7 +72,16 @@ export function VideoResultsTable({
               : 'text-[#0B162C]'
           }`}
         >
-          {statusMessage.text}
+          <span>{statusMessage.text}</span>
+          {fallbackAllVideos.length > 0 && onShowAllFallbackVideos && (
+            <button
+              type="button"
+              onClick={onShowAllFallbackVideos}
+              className="neu-btn-primary px-4 py-2 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              Tampilkan Semua ({fallbackAllVideos.length} Video)
+            </button>
+          )}
         </div>
       )}
 

@@ -61,6 +61,7 @@ export function RekapDashboard({ initialEnvStatus }: RekapDashboardProps) {
   const [checkingStatus, setCheckingStatus] = useState(false);
 
   const [videos, setVideos] = useState<VideoItem[]>([]);
+  const [fallbackAllVideos, setFallbackAllVideos] = useState<VideoItem[]>([]);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [searching, setSearching] = useState(false);
   const [exportingType, setExportingType] = useState<'xlsx' | 'pdf' | null>(null);
@@ -286,6 +287,7 @@ export function RekapDashboard({ initialEnvStatus }: RekapDashboardProps) {
 
     setCurrentUser(null);
     setVideos([]);
+    setFallbackAllVideos([]);
     setSelectedIds(new Set());
     setStatusMessage(null);
     setActiveTab('koneksi');
@@ -307,24 +309,31 @@ export function RekapDashboard({ initialEnvStatus }: RekapDashboardProps) {
 
   function handleSearchStart() {
     setSearching(true);
+    setFallbackAllVideos([]);
     setStatusMessage(null);
   }
 
   function handleSearchError(message: string) {
     setSearching(false);
+    setFallbackAllVideos([]);
     setStatusMessage({ type: 'error', text: message });
   }
 
   function handleSearchResults(
     incoming: VideoItem[],
     mode: 'replace' | 'append',
-    note?: string
+    note?: string,
+    unfilteredVideos?: VideoItem[]
   ) {
     setSearching(false);
     if (mode === 'replace') {
       setVideos(incoming);
       setSelectedIds(new Set());
+      setFallbackAllVideos(
+        incoming.length === 0 && Array.isArray(unfilteredVideos) ? unfilteredVideos : []
+      );
     } else {
+      setFallbackAllVideos([]);
       setVideos((prev) => {
         const existingMap = new Map(prev.map((v) => [v.video_id, v]));
         const existingUrls = new Set(prev.map((v) => normalizeVideoUrlKey(v.url)));
@@ -341,7 +350,14 @@ export function RekapDashboard({ initialEnvStatus }: RekapDashboardProps) {
     }
 
     if (note) {
-      setStatusMessage({ type: 'info', text: note });
+      const isDiagnosticFailure =
+        incoming.length === 0 &&
+        (!unfilteredVideos || unfilteredVideos.length === 0) &&
+        (note.startsWith('Gagal') || note.includes('Diagnostik'));
+      setStatusMessage({
+        type: isDiagnosticFailure ? 'error' : 'info',
+        text: note,
+      });
     } else if (incoming.length === 0 && mode === 'replace') {
       setStatusMessage({
         type: 'info',
@@ -350,6 +366,18 @@ export function RekapDashboard({ initialEnvStatus }: RekapDashboardProps) {
     } else {
       setStatusMessage(null);
     }
+  }
+
+  function handleShowAllFallbackVideos() {
+    if (fallbackAllVideos.length === 0) return;
+    const count = fallbackAllVideos.length;
+    setVideos(fallbackAllVideos);
+    setSelectedIds(new Set());
+    setFallbackAllVideos([]);
+    setStatusMessage({
+      type: 'info',
+      text: `Menampilkan seluruh ${count} video terbaru dari akun tersebut.`,
+    });
   }
 
   function handleToggleSelect(videoId: string) {
@@ -791,6 +819,8 @@ export function RekapDashboard({ initialEnvStatus }: RekapDashboardProps) {
                     unlockingVideoId={unlockingVideoId}
                     resetting={resettingData}
                     statusMessage={statusMessage}
+                    fallbackAllVideos={fallbackAllVideos}
+                    onShowAllFallbackVideos={handleShowAllFallbackVideos}
                     onToggleSelect={handleToggleSelect}
                     onToggleSelectAll={handleToggleSelectAll}
                     onUpdateVideoField={handleUpdateVideoField}

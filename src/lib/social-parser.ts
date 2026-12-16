@@ -921,6 +921,52 @@ export function mapTikWmPostsToVideos(
   return results;
 }
 
+export function extractTikWmClientResults(
+  payload: unknown,
+  username: string,
+  keyword?: string,
+  tagAccount?: string
+): {
+  rawCount: number;
+  allVideos: VideoItem[];
+  matchedVideos: VideoItem[];
+} {
+  if (!payload || typeof payload !== 'object') {
+    return { rawCount: 0, allVideos: [], matchedVideos: [] };
+  }
+
+  const obj = payload as {
+    data?: { videos?: TikWmVideoRecord[] } | TikWmVideoRecord[];
+  };
+  const rawPosts = Array.isArray(obj.data)
+    ? obj.data
+    : Array.isArray(obj.data?.videos)
+    ? obj.data.videos
+    : [];
+
+  if (rawPosts.length === 0) {
+    return { rawCount: 0, allVideos: [], matchedVideos: [] };
+  }
+
+  const allVideos = mapTikWmPostsToVideos(rawPosts, username).slice(
+    0,
+    MAX_VIDEO_RESULTS
+  );
+  const hasFilter = Boolean(keyword?.trim() || tagAccount?.trim());
+  const matchedVideos = hasFilter
+    ? mapTikWmPostsToVideos(rawPosts, username, keyword, tagAccount).slice(
+        0,
+        MAX_VIDEO_RESULTS
+      )
+    : allVideos;
+
+  return {
+    rawCount: allVideos.length,
+    allVideos,
+    matchedVideos,
+  };
+}
+
 export interface TikTokApiDlUserPostRecord {
   id?: string | number;
   desc?: string;
@@ -1174,5 +1220,52 @@ export function mergeExtractedCandidates(
     hasKnownCaption,
     hasKnownDate,
   };
+}
+
+export function extractTikTokVideoUrlsFromDuckDuckGoHtml(
+  html: string,
+  username: string,
+  maxCount: number = MAX_VIDEO_RESULTS
+): string[] {
+  if (!html || !username) return [];
+  const cleanHandle = username.trim().replace(/^@+/, '').toLowerCase();
+  if (!cleanHandle) return [];
+
+  const escapedHandle = cleanHandle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const videoRegex = new RegExp(
+    `https?://(?:www\\.|m\\.)?tiktok\\.com/@${escapedHandle}/video/(\\d+)`,
+    'gi'
+  );
+
+  // DuckDuckGo wraps result links inside uddg=<url-encoded-target> query params as well as direct snippets
+  const sources: string[] = [decodeHtmlEntities(html)];
+  const uddgMatches = html.match(/uddg=([^&"'\s<>]+)/gi) ?? [];
+  for (const param of uddgMatches) {
+    const encoded = param.slice(5);
+    try {
+      sources.push(decodeURIComponent(encoded));
+    } catch {
+      // ignore malformed percent encoding
+    }
+  }
+
+  const seenVideoIds = new Set<string>();
+  const urls: string[] = [];
+
+  for (const text of sources) {
+    videoRegex.lastIndex = 0;
+    let match: RegExpExecArray | null;
+    while ((match = videoRegex.exec(text)) !== null) {
+      const videoId = match[1];
+      if (!videoId || seenVideoIds.has(videoId)) continue;
+      seenVideoIds.add(videoId);
+      urls.push(`https://www.tiktok.com/@${cleanHandle}/video/${videoId}`);
+      if (urls.length >= maxCount) {
+        return urls;
+      }
+    }
+  }
+
+  return urls;
 }
 

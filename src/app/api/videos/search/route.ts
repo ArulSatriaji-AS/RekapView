@@ -146,7 +146,7 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const { videos, note } = await searchAccountVideos(
+    const { videos, unfilteredVideos, note } = await searchAccountVideos(
       platform,
       username,
       keyword,
@@ -157,8 +157,20 @@ export async function POST(req: NextRequest) {
       userId,
       guestLockedSet
     );
+    const checkedUnfiltered =
+      Array.isArray(unfilteredVideos) && unfilteredVideos.length > 0
+        ? await applyDuplicateLocks(
+            unfilteredVideos.slice(0, MAX_VIDEO_RESULTS),
+            userId,
+            guestLockedSet
+          )
+        : undefined;
 
-    return NextResponse.json({ videos: checkedVideos.slice(0, MAX_VIDEO_RESULTS), note });
+    return NextResponse.json({
+      videos: checkedVideos.slice(0, MAX_VIDEO_RESULTS),
+      unfilteredVideos: checkedUnfiltered,
+      note,
+    });
   } catch {
     return NextResponse.json(
       { videos: [], error: 'Gagal mencari video. Silakan coba kembali.' },

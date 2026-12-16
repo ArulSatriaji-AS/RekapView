@@ -7,7 +7,9 @@ import {
   doesTikTokOembedMatchUsername,
   extractInstagramVideosFromHtml,
   extractTikTokBioFromHtml,
+  extractTikTokVideoUrlsFromDuckDuckGoHtml,
   extractTikTokVideosFromHtml,
+  extractTikWmClientResults,
   extractVideoIdFromUrl,
   extractYouTubeVideosFromHtml,
   filterTikWmPostsByAuthor,
@@ -380,4 +382,65 @@ test('buildTikWmSearchableText includes text_extra metadata and filterTikWmPosts
   assert.equal(mapped.length, 1);
   assert.equal(mapped[0].views, 19500);
 });
+
+test('extractTikWmClientResults returns both allVideos and matchedVideos for browser fallback and Show All', () => {
+  const payload = {
+    code: 0,
+    data: {
+      videos: [
+        {
+          video_id: '75000111222',
+          title: 'Daily market recap tanpa tag target',
+          create_time: 1734200000,
+          play_count: 3400,
+        },
+        {
+          video_id: '75000111333',
+          title: 'Tutorial #AjaibTerminal bareng @ajaib_investasi',
+          create_time: 1734200500,
+          play_count: 12800,
+        },
+      ],
+    },
+  };
+
+  const matchedRun = extractTikWmClientResults(
+    payload,
+    '@investor_id',
+    '#AjaibTerminal #cuantalksAjaib',
+    '@ajaib_investasi'
+  );
+  assert.equal(matchedRun.rawCount, 2);
+  assert.equal(matchedRun.allVideos.length, 2);
+  assert.equal(matchedRun.matchedVideos.length, 1);
+  assert.equal(matchedRun.matchedVideos[0].video_id, 'tt_75000111333');
+
+  const zeroMatchRun = extractTikWmClientResults(
+    payload,
+    '@investor_id',
+    '#HashtagTidakAda',
+    ''
+  );
+  assert.equal(zeroMatchRun.rawCount, 2);
+  assert.equal(zeroMatchRun.allVideos.length, 2);
+  assert.equal(zeroMatchRun.matchedVideos.length, 0);
+});
+
+test('extractTikTokVideoUrlsFromDuckDuckGoHtml extracts unique video URLs from direct and uddg-encoded links', () => {
+  const mockDdgHtml = `
+    <div class="results">
+      <a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fwww.tiktok.com%2F%40Brand_Resmi%2Fvideo%2F749000111222333&amp;rut=abc">Video 1</a>
+      <a class="result__url" href="https://www.tiktok.com/@brand_resmi/video/749000111222444">Video 2</a>
+      <a class="result__url" href="https://www.tiktok.com/@brand_resmi/video/749000111222333">Duplicate 1</a>
+      <a class="result__url" href="https://www.tiktok.com/@akun_lain/video/749000111222999">Other User</a>
+    </div>
+  `;
+
+  const extracted = extractTikTokVideoUrlsFromDuckDuckGoHtml(mockDdgHtml, '@brand_resmi');
+  assert.deepEqual(extracted, [
+    'https://www.tiktok.com/@brand_resmi/video/749000111222444',
+    'https://www.tiktok.com/@brand_resmi/video/749000111222333',
+  ]);
+});
+
 
