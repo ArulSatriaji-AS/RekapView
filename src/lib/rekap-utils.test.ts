@@ -254,6 +254,16 @@ test('matchesVideoFilters handles multi-hashtag OR + Tag Akun AND accurately', (
     false
   );
 
+  // Matches if ANY hashtag matches AND Tag Akun matches bare handle without @ in caption
+  assert.equal(
+    matchesVideoFilters(
+      'Serunya #AjaibDesktop kolaborasi bareng ajaib_investasi hari ini',
+      multiHashtags,
+      '@ajaib_investasi'
+    ),
+    true
+  );
+
   // Fails if Tag Akun matches but none of the hashtags appear
   assert.equal(
     matchesVideoFilters(

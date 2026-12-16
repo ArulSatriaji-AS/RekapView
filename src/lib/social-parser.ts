@@ -778,6 +778,14 @@ export function parseFacebookVideoHtml(html: string, url: string): VideoItem {
   });
 }
 
+export interface TikWmTextExtraItem {
+  hashtag_name?: string;
+  hashtagName?: string;
+  user_unique_id?: string;
+  userUniqueId?: string;
+  user_id?: string;
+}
+
 export interface TikWmVideoRecord {
   video_id?: string | number;
   aweme_id?: string | number;
@@ -789,7 +797,61 @@ export interface TikWmVideoRecord {
   author?: {
     unique_id?: string;
     nickname?: string;
+    sec_uid?: string;
   };
+  text_extra?: TikWmTextExtraItem[];
+  textExtra?: TikWmTextExtraItem[];
+  hashtags?: string[];
+}
+
+export function buildTikWmSearchableText(post: TikWmVideoRecord): string {
+  const baseCaption = decodeHtmlEntities(String(post.title ?? post.desc ?? '')).trim();
+  const extraParts: string[] = [];
+
+  const extras = [
+    ...(Array.isArray(post.text_extra) ? post.text_extra : []),
+    ...(Array.isArray(post.textExtra) ? post.textExtra : []),
+  ];
+
+  for (const extra of extras) {
+    if (!extra || typeof extra !== 'object') continue;
+    const tag = (extra.hashtag_name ?? extra.hashtagName ?? '').trim().replace(/^#+/, '');
+    if (tag) {
+      extraParts.push(`#${tag}`);
+    }
+    const uid = (extra.user_unique_id ?? extra.userUniqueId ?? '').trim().replace(/^@+/, '');
+    if (uid) {
+      extraParts.push(`@${uid}`);
+      extraParts.push(uid);
+    }
+  }
+
+  if (Array.isArray(post.hashtags)) {
+    for (const h of post.hashtags) {
+      if (typeof h === 'string' && h.trim()) {
+        extraParts.push(`#${h.trim().replace(/^#+/, '')}`);
+      }
+    }
+  }
+
+  return [baseCaption, ...extraParts].filter(Boolean).join(' ').trim().toLowerCase();
+}
+
+export function filterTikWmPostsByAuthor(
+  posts: TikWmVideoRecord[],
+  username: string
+): TikWmVideoRecord[] {
+  if (!Array.isArray(posts) || posts.length === 0) return [];
+  const targetHandle = username.trim().replace(/^@+/, '').toLowerCase();
+  if (!targetHandle) return [];
+
+  return posts.filter((item) => {
+    const authorHandle = (item?.author?.unique_id ?? '')
+      .trim()
+      .replace(/^@+/, '')
+      .toLowerCase();
+    return authorHandle === targetHandle;
+  });
 }
 
 export function mapTikWmPostsToVideos(
@@ -822,7 +884,8 @@ export function mapTikWmPostsToVideos(
       decodeHtmlEntities(String(rawCaption)).trim() ||
       (authorHandle ? `Video TikTok @${authorHandle}` : `Video TikTok (${videoId})`);
 
-    if (!matchesVideoFilters(caption, keyword, tagAccount)) continue;
+    const searchableText = buildTikWmSearchableText(post) || caption.toLowerCase();
+    if (!matchesVideoFilters(searchableText, keyword, tagAccount)) continue;
 
     const createTs =
       typeof post.create_time === 'number'
@@ -868,6 +931,8 @@ export interface TikTokApiDlUserPostRecord {
   author?: {
     username?: string;
   };
+  textExtra?: TikWmTextExtraItem[];
+  text_extra?: TikWmTextExtraItem[];
 }
 
 export function mapTikTokApiDlPostsToVideos(
@@ -899,7 +964,14 @@ export function mapTikTokApiDlPostsToVideos(
       decodeHtmlEntities(String(post.desc ?? '')).trim() ||
       (authorHandle ? `Video TikTok @${authorHandle}` : `Video TikTok (${videoId})`);
 
-    if (!matchesVideoFilters(caption, keyword, tagAccount)) continue;
+    const searchableText = buildTikWmSearchableText({
+      title: caption,
+      text_extra: post.text_extra,
+      textExtra: post.textExtra,
+    });
+    if (!matchesVideoFilters(searchableText || caption.toLowerCase(), keyword, tagAccount)) {
+      continue;
+    }
 
     const createTs =
       typeof post.createTime === 'number'

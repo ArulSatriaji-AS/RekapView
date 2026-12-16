@@ -179,12 +179,21 @@ export function matchesTagAccountFilter(text: string, tagAccount?: string): bool
 
   const normalizedText = (text ?? '').toLowerCase();
   return tokens.some((token) => {
-    const escaped = token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const regex = new RegExp(
-      `(?:^|[^a-z0-9_])${escaped}(?=$|[^a-z0-9_.]|\\.(?![a-z0-9_]))`,
+    const bareHandle = token.replace(/^@+/, '');
+    const escapedAt = token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const escapedBare = bareHandle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+    const withAtRegex = new RegExp(
+      `(?:^|[^a-z0-9_])${escapedAt}(?=$|[^a-z0-9_.]|\\.(?![a-z0-9_]))`,
       'i'
     );
-    return regex.test(normalizedText);
+    if (withAtRegex.test(normalizedText)) return true;
+
+    const bareRegex = new RegExp(
+      `(?:^|[^a-z0-9_@.])${escapedBare}(?=$|[^a-z0-9_.]|\\.(?![a-z0-9_]))`,
+      'i'
+    );
+    return bareRegex.test(normalizedText);
   });
 }
 

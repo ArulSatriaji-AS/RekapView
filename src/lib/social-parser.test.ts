@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  buildTikWmSearchableText,
   checkBioContainsCode,
   detectPlatformFromUrl,
   doesTikTokOembedMatchUsername,
@@ -9,6 +10,7 @@ import {
   extractTikTokVideosFromHtml,
   extractVideoIdFromUrl,
   extractYouTubeVideosFromHtml,
+  filterTikWmPostsByAuthor,
   mapTikTokApiDlPostsToVideos,
   mapTikTokApiDlSingleToCandidate,
   mapTikWmPostsToVideos,
@@ -337,5 +339,45 @@ test('mapTikTokApiDlSingleToCandidate and mergeExtractedCandidates prefer riches
   );
   assert.equal(userPosts.length, 1);
   assert.equal(userPosts[0].views, 7777);
+});
+
+test('buildTikWmSearchableText includes text_extra metadata and filterTikWmPostsByAuthor enforces strict author match', () => {
+  const postsWithMetadata = [
+    {
+      video_id: '749000111',
+      title: 'Strategi cuan harian',
+      create_time: 1734100000,
+      play_count: 19500,
+      author: { unique_id: 'Kreator_Resmi' },
+      text_extra: [
+        { hashtag_name: 'cuantalksAjaib' },
+        { user_unique_id: 'ajaib_investasi' },
+      ],
+    },
+    {
+      video_id: '749000222',
+      title: 'Repost akun lain #cuantalksAjaib @ajaib_investasi',
+      create_time: 1734100000,
+      play_count: 5000,
+      author: { unique_id: 'akun_reposter' },
+    },
+  ];
+
+  const searchable = buildTikWmSearchableText(postsWithMetadata[0]);
+  assert.match(searchable, /#cuantalksajaib/);
+  assert.match(searchable, /@ajaib_investasi/);
+
+  const onlyAuthor = filterTikWmPostsByAuthor(postsWithMetadata, '@kreator_resmi');
+  assert.equal(onlyAuthor.length, 1);
+  assert.equal(onlyAuthor[0].video_id, '749000111');
+
+  const mapped = mapTikWmPostsToVideos(
+    onlyAuthor,
+    '@kreator_resmi',
+    '#AjaibTerminal #AjaibDesktop #cuantalksAjaib',
+    '@ajaib_investasi'
+  );
+  assert.equal(mapped.length, 1);
+  assert.equal(mapped[0].views, 19500);
 });
 
