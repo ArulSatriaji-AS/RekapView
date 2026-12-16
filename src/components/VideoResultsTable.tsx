@@ -72,70 +72,7 @@ export function VideoResultsTable({
         </div>
       )}
 
-      {/* Urutan 2 (Tengah): Kartu Ringkasan Total Video Dipilih, Total Views & Export */}
-      <div
-        data-testid="summary-export-card"
-        className="neu-extruded rounded-2xl p-6 md:p-8 flex flex-col lg:flex-row lg:items-center justify-between gap-6"
-      >
-        <div className="flex flex-wrap items-center gap-8 sm:gap-12">
-          <div>
-            <p className="text-xs font-semibold text-[#0B162C]/70">
-              Total Video Dipilih
-            </p>
-            <p
-              data-testid="selected-count"
-              className="mt-1 text-3xl font-bold text-[#0B162C] tabular-nums"
-            >
-              {selectedCount}
-            </p>
-          </div>
-
-          <div className="h-10 w-px bg-[#D1D9E6] hidden sm:block" aria-hidden="true" />
-
-          <div>
-            <p className="text-xs font-semibold text-[#0B162C]/70">
-              Total Views
-            </p>
-            <p
-              data-testid="total-views"
-              className="mt-1 text-3xl font-bold text-[#1F54DE] tabular-nums"
-            >
-              {formatViews(totalViews)}
-            </p>
-          </div>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-3 shrink-0">
-          <button
-            type="button"
-            disabled={selectedCount === 0 || exportingType !== null || markingReported}
-            onClick={onExportExcel}
-            className="neu-btn-primary px-5 py-3 rounded-xl text-sm font-semibold whitespace-nowrap disabled:opacity-50 cursor-pointer"
-          >
-            {exportingType === 'xlsx' ? 'Mengekspor Excel...' : 'Export Excel'}
-          </button>
-
-          <button
-            type="button"
-            disabled={selectedCount === 0 || exportingType !== null || markingReported}
-            onClick={onExportPdf}
-            className="neu-btn-primary px-5 py-3 rounded-xl text-sm font-semibold whitespace-nowrap disabled:opacity-50 cursor-pointer"
-          >
-            {exportingType === 'pdf' ? 'Mengekspor PDF...' : 'Export PDF'}
-          </button>
-
-          <button
-            type="button"
-            disabled={selectedCount === 0 || exportingType !== null || markingReported}
-            onClick={onMarkReported}
-            className="neu-btn-navy px-5 py-3 rounded-xl text-sm font-semibold whitespace-nowrap disabled:opacity-50 cursor-pointer"
-          >
-            {markingReported ? 'Menandai...' : 'Tandai Sudah Diinput'}
-          </button>
-        </div>
-      </div>
-
-      {/* Urutan 3 (Paling Bawah): Kartu Daftar Video Ditemukan */}
+      {/* Urutan 2 (Tengah): Kartu Daftar Video Ditemukan */}
       <div className="neu-extruded rounded-2xl p-4 sm:p-6">
         <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
           <div className="flex items-center gap-3">
@@ -324,6 +261,69 @@ export function VideoResultsTable({
               </tbody>
             </table>
           )}
+        </div>
+      </div>
+
+      {/* Urutan 3 (Bawah Tabel): Kartu Ringkasan Total Video Dipilih, Total Views & Export */}
+      <div
+        data-testid="summary-export-card"
+        className="neu-extruded rounded-2xl p-6 md:p-8 flex flex-col lg:flex-row lg:items-center justify-between gap-6"
+      >
+        <div className="flex flex-wrap items-center gap-8 sm:gap-12">
+          <div>
+            <p className="text-xs font-semibold text-[#0B162C]/70">
+              Total Video Dipilih
+            </p>
+            <p
+              data-testid="selected-count"
+              className="mt-1 text-3xl font-bold text-[#0B162C] tabular-nums"
+            >
+              {selectedCount}
+            </p>
+          </div>
+
+          <div className="h-10 w-px bg-[#D1D9E6] hidden sm:block" aria-hidden="true" />
+
+          <div>
+            <p className="text-xs font-semibold text-[#0B162C]/70">
+              Total Views
+            </p>
+            <p
+              data-testid="total-views"
+              className="mt-1 text-3xl font-bold text-[#1F54DE] tabular-nums"
+            >
+              {formatViews(totalViews)}
+            </p>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-3 shrink-0">
+          <button
+            type="button"
+            disabled={selectedCount === 0 || exportingType !== null || markingReported}
+            onClick={onExportExcel}
+            className="neu-btn-primary px-5 py-3 rounded-xl text-sm font-semibold whitespace-nowrap disabled:opacity-50 cursor-pointer"
+          >
+            {exportingType === 'xlsx' ? 'Mengekspor Excel...' : 'Export Excel'}
+          </button>
+
+          <button
+            type="button"
+            disabled={selectedCount === 0 || exportingType !== null || markingReported}
+            onClick={onExportPdf}
+            className="neu-btn-primary px-5 py-3 rounded-xl text-sm font-semibold whitespace-nowrap disabled:opacity-50 cursor-pointer"
+          >
+            {exportingType === 'pdf' ? 'Mengekspor PDF...' : 'Export PDF'}
+          </button>
+
+          <button
+            type="button"
+            disabled={selectedCount === 0 || exportingType !== null || markingReported}
+            onClick={onMarkReported}
+            className="neu-btn-navy px-5 py-3 rounded-xl text-sm font-semibold whitespace-nowrap disabled:opacity-50 cursor-pointer"
+          >
+            {markingReported ? 'Menandai...' : 'Tandai Sudah Diinput'}
+          </button>
         </div>
       </div>
     </section>

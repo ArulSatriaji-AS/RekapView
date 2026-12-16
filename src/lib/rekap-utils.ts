@@ -149,12 +149,12 @@ export function matchesKeywordFilter(caption: string, keyword?: string): boolean
   const query = (keyword ?? '').trim().toLowerCase();
   if (!query) return true;
 
-  const normalizedCaption = caption.toLowerCase();
-  // Support multiple space/comma separated keywords or hashtags
+  const normalizedCaption = (caption ?? '').toLowerCase();
+  // Support multiple space, comma, or semicolon separated keywords/hashtags (OR logic)
   const terms = query
-    .split(/[\s,]+/)
+    .split(/[\s,;]+/)
     .map((t) => t.trim())
-    .filter(Boolean);
+    .filter((t) => t.length > 0 && t !== '#');
 
   if (terms.length === 0) return true;
   return terms.some((term) => normalizedCaption.includes(term));
@@ -165,8 +165,8 @@ export function normalizeTagAccountTokens(raw?: string): string[] {
   if (!input) return [];
 
   const tokens = input
-    .split(/[\s,]+/)
-    .map((part) => part.trim().replace(/^@+/, ''))
+    .split(/[\s,;]+/)
+    .map((part) => part.trim().replace(/^@+/, '').replace(/\.+$/, ''))
     .filter(Boolean)
     .map((handle) => `@${handle}`);
 
@@ -180,7 +180,10 @@ export function matchesTagAccountFilter(text: string, tagAccount?: string): bool
   const normalizedText = (text ?? '').toLowerCase();
   return tokens.some((token) => {
     const escaped = token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const regex = new RegExp(`(?:^|[^a-z0-9_])${escaped}(?=$|[^a-z0-9_.])`, 'i');
+    const regex = new RegExp(
+      `(?:^|[^a-z0-9_])${escaped}(?=$|[^a-z0-9_.]|\\.(?![a-z0-9_]))`,
+      'i'
+    );
     return regex.test(normalizedText);
   });
 }

@@ -223,6 +223,44 @@ test('parseBulkVideoUrls splits newline/space/comma URLs, deduplicates, and caps
   );
 });
 
+test('matchesVideoFilters handles multi-hashtag OR + Tag Akun AND accurately', () => {
+  const multiHashtags = '#AjaibTerminal #AjaibDesktop #cuantalksAjaib';
 
+  // Matches if ANY hashtag matches AND @Ajaib_Investasi is tagged (even with trailing period)
+  assert.equal(
+    matchesVideoFilters(
+      'Review fitur baru pakai #AjaibTerminal bersama @Ajaib_Investasi.',
+      multiHashtags,
+      '@Ajaib_Investasi'
+    ),
+    true
+  );
+  assert.equal(
+    matchesVideoFilters(
+      'Serunya #cuantalksAjaib bareng @ajaib_investasi di kantor!',
+      multiHashtags,
+      'Ajaib_Investasi'
+    ),
+    true
+  );
 
+  // Fails if hashtag matches but Tag Akun is missing or only an email
+  assert.equal(
+    matchesVideoFilters(
+      'Pakai #AjaibDesktop tapi email ke admin@ajaib_investasi.com',
+      multiHashtags,
+      '@Ajaib_Investasi'
+    ),
+    false
+  );
 
+  // Fails if Tag Akun matches but none of the hashtags appear
+  assert.equal(
+    matchesVideoFilters(
+      'Video harian bareng @Ajaib_Investasi tanpa hashtag target',
+      multiHashtags,
+      'Ajaib_Investasi'
+    ),
+    false
+  );
+});

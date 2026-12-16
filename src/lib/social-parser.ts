@@ -670,7 +670,7 @@ export function parseInstagramVideoHtml(html: string, url: string): VideoItem {
   const ogTitle = extractMetaTag(html, 'og:title');
 
   const viewMatch =
-    html.match(/"(?:video_view_count|play_count)"\s*:\s*(\d+)/) ||
+    html.match(/"(?:video_view_count|play_count|view_count)"\s*:\s*(\d+)/) ||
     ogDesc.match(/([\d.,]+\s*[kmjtrb]*)\s*(?:views|tayangan|ditonton|plays)/i);
 
   let views = 0;
@@ -678,11 +678,20 @@ export function parseInstagramVideoHtml(html: string, url: string): VideoItem {
     views = parseHumanCount(viewMatch[1]);
   }
 
+  const tsMatch =
+    html.match(/"(?:taken_at_timestamp|taken_at)"\s*:\s*(\d{9,12})/) ||
+    html.match(/"(?:uploadDate|datePublished)"\s*:\s*"(\d{4}-\d{2}-\d{2})/);
+  const date = tsMatch
+    ? /^\d{4}-\d{2}-\d{2}$/.test(tsMatch[1])
+      ? tsMatch[1]
+      : formatDateYmd(parseInt(tsMatch[1], 10))
+    : formatDateYmd(null);
+
   const caption = ogDesc || ogTitle || `Reels Instagram (${videoId})`;
   return makeVideoItem({
     video_id: videoId,
     platform: 'Instagram',
-    date: formatDateYmd(null),
+    date,
     url,
     caption,
     views,
@@ -747,15 +756,351 @@ export function parseFacebookVideoHtml(html: string, url: string): VideoItem {
     ogTitle.match(/([\d.,]+\s*[kmjtrb]*)\s*(?:views|tayangan|ditonton)/i) ||
     ogDesc.match(/([\d.,]+\s*[kmjtrb]*)\s*(?:views|tayangan|ditonton)/i);
 
+  const tsMatch =
+    html.match(/"(?:publish_time|creation_time)"\s*:\s*(\d{9,12})/) ||
+    html.match(/"(?:uploadDate|datePublished)"\s*:\s*"(\d{4}-\d{2}-\d{2})/);
+  const date = tsMatch
+    ? /^\d{4}-\d{2}-\d{2}$/.test(tsMatch[1])
+      ? tsMatch[1]
+      : formatDateYmd(parseInt(tsMatch[1], 10))
+    : formatDateYmd(null);
+
   const views = viewMatch ? parseHumanCount(viewMatch[1]) : 0;
   const caption = ogDesc || ogTitle || `Video Facebook (${videoId})`;
 
   return makeVideoItem({
     video_id: videoId,
     platform: 'Facebook',
-    date: formatDateYmd(null),
+    date,
     url,
     caption,
     views,
   });
 }
+
+export interface TikWmVideoRecord {
+  video_id?: string | number;
+  aweme_id?: string | number;
+  id?: string | number;
+  title?: string;
+  desc?: string;
+  create_time?: number | string;
+  play_count?: number | string;
+  author?: {
+    unique_id?: string;
+    nickname?: string;
+  };
+}
+
+export function mapTikWmPostsToVideos(
+  posts: TikWmVideoRecord[],
+  username: string,
+  keyword?: string,
+  tagAccount?: string
+): VideoItem[] {
+  if (!Array.isArray(posts) || posts.length === 0) return [];
+
+  const cleanHandle = username.trim().replace(/^@+/, '');
+  const seen = new Set<string>();
+  const results: VideoItem[] = [];
+
+  for (const post of posts) {
+    if (results.length >= MAX_VIDEO_RESULTS) break;
+    if (!post || typeof post !== 'object') continue;
+
+    const rawId = String(post.video_id ?? post.aweme_id ?? post.id ?? '').trim();
+    if (!rawId) continue;
+
+    const videoId = rawId.startsWith('tt_') ? rawId : `tt_${rawId}`;
+    if (seen.has(videoId)) continue;
+    seen.add(videoId);
+
+    const authorHandle =
+      post.author?.unique_id?.trim().replace(/^@+/, '') || cleanHandle;
+    const rawCaption = post.title ?? post.desc ?? '';
+    const caption =
+      decodeHtmlEntities(String(rawCaption)).trim() ||
+      (authorHandle ? `Video TikTok @${authorHandle}` : `Video TikTok (${videoId})`);
+
+    if (!matchesVideoFilters(caption, keyword, tagAccount)) continue;
+
+    const createTs =
+      typeof post.create_time === 'number'
+        ? post.create_time
+        : parseInt(String(post.create_time ?? ''), 10);
+    const date =
+      Number.isFinite(createTs) && createTs > 0
+        ? formatDateYmd(createTs)
+        : formatDateYmd(null);
+
+    const views =
+      typeof post.play_count === 'number'
+        ? Math.max(0, Math.round(post.play_count))
+        : parseHumanCount(String(post.play_count ?? '0'));
+
+    const canonicalRawId = rawId.replace(/^tt_/, '');
+    const url = authorHandle
+      ? `https://www.tiktok.com/@${authorHandle}/video/${canonicalRawId}`
+      : `https://www.tiktok.com/video/${canonicalRawId}`;
+
+    results.push(
+      makeVideoItem({
+        video_id: videoId,
+        platform: 'TikTok',
+        date,
+        url,
+        caption,
+        views,
+      })
+    );
+  }
+
+  return results;
+}
+
+export interface TikTokApiDlUserPostRecord {
+  id?: string | number;
+  desc?: string;
+  createTime?: number | string;
+  stats?: {
+    playCount?: number | string;
+  };
+  author?: {
+    username?: string;
+  };
+}
+
+export function mapTikTokApiDlPostsToVideos(
+  posts: TikTokApiDlUserPostRecord[],
+  username: string,
+  keyword?: string,
+  tagAccount?: string
+): VideoItem[] {
+  if (!Array.isArray(posts) || posts.length === 0) return [];
+
+  const cleanHandle = username.trim().replace(/^@+/, '');
+  const seen = new Set<string>();
+  const results: VideoItem[] = [];
+
+  for (const post of posts) {
+    if (results.length >= MAX_VIDEO_RESULTS) break;
+    if (!post || typeof post !== 'object') continue;
+
+    const rawId = String(post.id ?? '').trim();
+    if (!rawId) continue;
+
+    const videoId = rawId.startsWith('tt_') ? rawId : `tt_${rawId}`;
+    if (seen.has(videoId)) continue;
+    seen.add(videoId);
+
+    const authorHandle =
+      post.author?.username?.trim().replace(/^@+/, '') || cleanHandle;
+    const caption =
+      decodeHtmlEntities(String(post.desc ?? '')).trim() ||
+      (authorHandle ? `Video TikTok @${authorHandle}` : `Video TikTok (${videoId})`);
+
+    if (!matchesVideoFilters(caption, keyword, tagAccount)) continue;
+
+    const createTs =
+      typeof post.createTime === 'number'
+        ? post.createTime
+        : parseInt(String(post.createTime ?? ''), 10);
+    const date =
+      Number.isFinite(createTs) && createTs > 0
+        ? formatDateYmd(createTs)
+        : formatDateYmd(null);
+
+    const views =
+      typeof post.stats?.playCount === 'number'
+        ? Math.max(0, Math.round(post.stats.playCount))
+        : parseHumanCount(String(post.stats?.playCount ?? '0'));
+
+    const canonicalRawId = rawId.replace(/^tt_/, '');
+    const url = authorHandle
+      ? `https://www.tiktok.com/@${authorHandle}/video/${canonicalRawId}`
+      : `https://www.tiktok.com/video/${canonicalRawId}`;
+
+    results.push(
+      makeVideoItem({
+        video_id: videoId,
+        platform: 'TikTok',
+        date,
+        url,
+        caption,
+        views,
+      })
+    );
+  }
+
+  return results;
+}
+
+export interface TikTokApiDlSingleContent {
+  id?: string;
+  createTime?: number | string;
+  desc?: string;
+  author?: {
+    url?: string;
+    nickname?: string;
+    uniqueId?: string;
+  };
+  statistics?: {
+    playCount?: number | string;
+  };
+  hashtag?: string[];
+}
+
+export interface ExtractedVideoCandidate {
+  video: VideoItem;
+  searchableText: string;
+  hasKnownCaption?: boolean;
+  hasKnownDate?: boolean;
+}
+
+export function mapTikTokApiDlSingleToCandidate(
+  content: TikTokApiDlSingleContent,
+  fallbackUrl: string
+): ExtractedVideoCandidate | null {
+  if (!content || typeof content !== 'object') return null;
+
+  const rawId = String(content.id ?? '').trim();
+  const videoId = rawId
+    ? rawId.startsWith('tt_')
+      ? rawId
+      : `tt_${rawId}`
+    : extractVideoIdFromUrl('TikTok', fallbackUrl);
+
+  let authorHandle = (content.author?.uniqueId ?? '').trim().replace(/^@+/, '');
+  if (!authorHandle && content.author?.url) {
+    try {
+      const firstSeg =
+        new URL(content.author.url).pathname.split('/').filter(Boolean)[0] ?? '';
+      authorHandle = firstSeg.replace(/^@+/, '');
+    } catch {
+      // ignore invalid author url
+    }
+  }
+
+  const canonicalRawId = rawId.replace(/^tt_/, '');
+  const canonicalUrl =
+    authorHandle && canonicalRawId
+      ? `https://www.tiktok.com/@${authorHandle}/video/${canonicalRawId}`
+      : fallbackUrl;
+
+  const baseCaption = decodeHtmlEntities(String(content.desc ?? '')).trim();
+  const hashtagsText = Array.isArray(content.hashtag)
+    ? content.hashtag
+        .filter((h) => typeof h === 'string' && h.trim().length > 0)
+        .map((h) => `#${h.replace(/^#+/, '')}`)
+        .join(' ')
+    : '';
+  const searchableText = [baseCaption, hashtagsText].filter(Boolean).join(' ').trim();
+
+  const createTs =
+    typeof content.createTime === 'number'
+      ? content.createTime
+      : parseInt(String(content.createTime ?? ''), 10);
+  const hasKnownDate = Number.isFinite(createTs) && createTs > 0;
+  const date = hasKnownDate ? formatDateYmd(createTs) : formatDateYmd(null);
+
+  const views =
+    typeof content.statistics?.playCount === 'number'
+      ? Math.max(0, Math.round(content.statistics.playCount))
+      : parseHumanCount(String(content.statistics?.playCount ?? '0'));
+
+  const hasKnownCaption = baseCaption.length > 0;
+  const caption = baseCaption || `Video TikTok (${videoId})`;
+
+  return {
+    video: makeVideoItem({
+      video_id: videoId,
+      platform: 'TikTok',
+      date,
+      url: canonicalUrl,
+      caption,
+      views,
+    }),
+    searchableText: searchableText || caption,
+    hasKnownCaption,
+    hasKnownDate,
+  };
+}
+
+export function mergeExtractedCandidates(
+  candidates: Array<ExtractedVideoCandidate | null | undefined>,
+  platform: Platform,
+  fallbackUrl: string
+): ExtractedVideoCandidate {
+  const valid = candidates.filter((c): c is ExtractedVideoCandidate => Boolean(c));
+  if (valid.length === 0) {
+    const fallbackId = extractVideoIdFromUrl(platform, fallbackUrl);
+    return {
+      video: makeVideoItem({
+        video_id: fallbackId,
+        platform,
+        date: formatDateYmd(null),
+        url: fallbackUrl,
+        caption: `Video ${platform} (${fallbackId})`,
+        views: 0,
+      }),
+      searchableText: '',
+      hasKnownCaption: false,
+      hasKnownDate: false,
+    };
+  }
+
+  let bestVideoId = valid[0].video.video_id;
+  let bestUrl = valid[0].video.url;
+  let bestCaption = valid[0].video.caption;
+  let hasKnownCaption = Boolean(valid[0].hasKnownCaption);
+  let bestDate = valid[0].video.date;
+  let hasKnownDate = Boolean(valid[0].hasKnownDate);
+  let bestViews = valid[0].video.views;
+  const searchableParts = new Set<string>();
+
+  for (const item of valid) {
+    if (item.searchableText?.trim()) {
+      searchableParts.add(item.searchableText.trim());
+    }
+    if (item.video.views > bestViews) {
+      bestViews = item.video.views;
+    }
+    if (!hasKnownCaption && item.hasKnownCaption && item.video.caption) {
+      bestCaption = item.video.caption;
+      hasKnownCaption = true;
+    } else if (
+      item.hasKnownCaption &&
+      item.video.caption.length > bestCaption.length
+    ) {
+      bestCaption = item.video.caption;
+    }
+    if (!hasKnownDate && item.hasKnownDate && item.video.date) {
+      bestDate = item.video.date;
+      hasKnownDate = true;
+    }
+    if (
+      item.video.url.includes('/video/') &&
+      !bestUrl.includes('/video/')
+    ) {
+      bestUrl = item.video.url;
+      bestVideoId = item.video.video_id;
+    }
+  }
+
+  const combinedSearchable = Array.from(searchableParts).join(' ').trim() || bestCaption;
+
+  return {
+    video: makeVideoItem({
+      video_id: bestVideoId,
+      platform,
+      date: bestDate,
+      url: bestUrl,
+      caption: bestCaption,
+      views: bestViews,
+    }),
+    searchableText: combinedSearchable,
+    hasKnownCaption,
+    hasKnownDate,
+  };
+}
+

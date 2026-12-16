@@ -13,6 +13,12 @@ if (process.env.APP_URL) {
 }
 
 const nextConfig: NextConfig = {
+  serverExternalPackages: [
+    "@tobyg74/tiktok-api-dl",
+    "btch-downloader",
+    "playwright",
+    "exceljs",
+  ],
   allowedDevOrigins: [
     "localhost",
     "127.0.0.1",

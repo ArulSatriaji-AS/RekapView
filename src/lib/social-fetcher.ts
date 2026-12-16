@@ -8,7 +8,12 @@ import {
   matchesVideoFilters,
 } from './rekap-utils';
 import {
+  ExtractedVideoCandidate,
+  TikTokApiDlSingleContent,
+  TikTokApiDlUserPostRecord,
+  TikWmVideoRecord,
   checkBioContainsCode,
+  decodeHtmlEntities,
   detectPlatformFromUrl,
   doesTikTokOembedMatchUsername,
   extractFacebookVideosFromHtml,
@@ -17,11 +22,76 @@ import {
   extractVideoIdFromUrl,
   extractYouTubeVideosFromHtml,
   isTikTokBlockedHtml,
+  mapTikTokApiDlPostsToVideos,
+  mapTikTokApiDlSingleToCandidate,
+  mapTikWmPostsToVideos,
+  mergeExtractedCandidates,
   parseFacebookVideoHtml,
   parseInstagramVideoHtml,
   parseTikTokVideoHtml,
   parseYouTubeWatchHtml,
 } from './social-parser';
+
+async function withTimeout<T>(promise: Promise<T>, timeoutMs = 8500): Promise<T> {
+  return Promise.race([
+    promise,
+    new Promise<T>((_, reject) =>
+      setTimeout(() => reject(new Error('Request timeout')), timeoutMs)
+    ),
+  ]);
+}
+
+async function getTikTokApiDl() {
+  const mod = (await import('@tobyg74/tiktok-api-dl')) as unknown as {
+    default?: {
+      Downloader?: (
+        url: string,
+        opts?: { version?: 'v1' | 'v2' | 'v3' }
+      ) => Promise<{ status?: string; result?: TikTokApiDlSingleContent }>;
+      GetUserPosts?: (
+        username: string,
+        opts?: { postLimit?: number }
+      ) => Promise<{ status?: string; result?: TikTokApiDlUserPostRecord[] }>;
+    };
+    Downloader?: (
+      url: string,
+      opts?: { version?: 'v1' | 'v2' | 'v3' }
+    ) => Promise<{ status?: string; result?: TikTokApiDlSingleContent }>;
+    GetUserPosts?: (
+      username: string,
+      opts?: { postLimit?: number }
+    ) => Promise<{ status?: string; result?: TikTokApiDlUserPostRecord[] }>;
+  };
+  return mod.default ?? mod;
+}
+
+async function getBtchDownloader() {
+  const mod = (await import('btch-downloader')) as unknown as {
+    default?: {
+      ttdl?: (url: string) => Promise<{ status?: boolean; title?: string }>;
+      igdl?: (
+        url: string
+      ) => Promise<{ status?: boolean; result?: Array<{ url?: string; thumbnail?: string }> }>;
+      fbdown?: (
+        url: string
+      ) => Promise<{ status?: boolean; Normal_video?: string; HD?: string }>;
+      youtube?: (
+        url: string
+      ) => Promise<{ status?: boolean; title?: string; author?: string }>;
+    };
+    ttdl?: (url: string) => Promise<{ status?: boolean; title?: string }>;
+    igdl?: (
+      url: string
+    ) => Promise<{ status?: boolean; result?: Array<{ url?: string; thumbnail?: string }> }>;
+    fbdown?: (
+      url: string
+    ) => Promise<{ status?: boolean; Normal_video?: string; HD?: string }>;
+    youtube?: (
+      url: string
+    ) => Promise<{ status?: boolean; title?: string; author?: string }>;
+  };
+  return mod.default ?? mod;
+}
 
 const BROWSER_HEADERS: Record<string, string> = {
   'User-Agent':
@@ -479,7 +549,90 @@ export async function searchAccountVideos(
     }
   }
 
-  // TikTok, Instagram, Facebook public scraper
+  if (platform === 'TikTok') {
+    const cleanHandle = username.trim().replace(/^@+/, '');
+    const filterNote = [keyword, tagAccount].filter(Boolean).join(' & ');
+
+    // 1. Primary: TikWM public JSON endpoint (up to 50 latest posts)
+    try {
+      const tikWmUrl = `https://www.tikwm.com/api/user/posts?unique_id=${encodeURIComponent(
+        cleanHandle
+      )}&count=${MAX_VIDEO_RESULTS}`;
+      const tikWmRes = await fetch(tikWmUrl, {
+        headers: {
+          'User-Agent': BROWSER_HEADERS['User-Agent'],
+          Accept: 'application/json',
+        },
+        signal: AbortSignal.timeout(10000),
+      });
+
+      if (tikWmRes.ok) {
+        const tikWmJson = (await tikWmRes.json()) as {
+          code?: number;
+          data?: { videos?: TikWmVideoRecord[] } | TikWmVideoRecord[];
+        };
+        const rawPosts = Array.isArray(tikWmJson.data)
+          ? tikWmJson.data
+          : Array.isArray(tikWmJson.data?.videos)
+          ? tikWmJson.data.videos
+          : [];
+
+        if (rawPosts.length > 0) {
+          const videos = mapTikWmPostsToVideos(
+            rawPosts,
+            username,
+            keyword,
+            tagAccount
+          ).slice(0, MAX_VIDEO_RESULTS);
+
+          return {
+            videos,
+            note:
+              videos.length === 0
+                ? `Ditemukan ${rawPosts.length} video pada profil TikTok ${username}, namun tidak ada yang cocok${
+                    filterNote ? ` dengan filter "${filterNote}"` : ''
+                  }.`
+                : undefined,
+          };
+        }
+      }
+    } catch {
+      // Fallback to @tobyg74/tiktok-api-dl and HTML parser below
+    }
+
+    // 2. Fallback: @tobyg74/tiktok-api-dl GetUserPosts
+    try {
+      const tiktokDl = await getTikTokApiDl();
+      if (tiktokDl.GetUserPosts) {
+        const dlRes = await withTimeout(
+          tiktokDl.GetUserPosts(cleanHandle, { postLimit: MAX_VIDEO_RESULTS }),
+          8000
+        );
+        if (dlRes?.status === 'success' && Array.isArray(dlRes.result) && dlRes.result.length > 0) {
+          const videos = mapTikTokApiDlPostsToVideos(
+            dlRes.result,
+            username,
+            keyword,
+            tagAccount
+          ).slice(0, MAX_VIDEO_RESULTS);
+
+          return {
+            videos,
+            note:
+              videos.length === 0
+                ? `Ditemukan ${dlRes.result.length} video TikTok ${username}, namun belum ada yang cocok${
+                    filterNote ? ` dengan filter "${filterNote}"` : ''
+                  }.`
+                : undefined,
+          };
+        }
+      }
+    } catch {
+      // Fallback to HTML scraper below
+    }
+  }
+
+  // TikTok HTML fallback, Instagram, Facebook public scraper
   try {
     const baseProfileUrl = buildProfileUrl(platform, username);
     const profileUrl =
@@ -522,6 +675,139 @@ export async function searchAccountVideos(
       note: `Gagal mengambil video dari profil ${platform}. Gunakan "Tambah via Link Video" di bawah sebagai alternatif.`,
     };
   }
+}
+
+async function fetchTikTokCandidateFromOpenSource(
+  resolvedUrl: string
+): Promise<ExtractedVideoCandidate | null> {
+  const candidates: Array<ExtractedVideoCandidate | null> = [];
+
+  const [dlV1Res, tikWmRes, btchRes, htmlRes, oembedRes] = await Promise.allSettled([
+    (async () => {
+      const tiktokDl = await getTikTokApiDl();
+      if (!tiktokDl.Downloader) return null;
+      const res = await withTimeout(
+        tiktokDl.Downloader(resolvedUrl, { version: 'v1' }),
+        7500
+      );
+      if (res?.status === 'success' && res.result) {
+        return mapTikTokApiDlSingleToCandidate(res.result, resolvedUrl);
+      }
+      return null;
+    })(),
+    (async () => {
+      const res = await fetch(
+        `https://www.tikwm.com/api/?url=${encodeURIComponent(resolvedUrl)}`,
+        {
+          headers: {
+            'User-Agent': BROWSER_HEADERS['User-Agent'],
+            Accept: 'application/json',
+          },
+          signal: AbortSignal.timeout(7500),
+        }
+      );
+      if (!res.ok) return null;
+      const json = (await res.json()) as {
+        code?: number;
+        data?: TikWmVideoRecord;
+      };
+      if (!json.data || typeof json.data !== 'object') return null;
+      const mapped = mapTikWmPostsToVideos([json.data], '')[0];
+      if (!mapped) return null;
+      const hasKnownDate = Boolean(
+        json.data.create_time && Number(json.data.create_time) > 0
+      );
+      const hasKnownCaption = Boolean(
+        (json.data.title ?? json.data.desc ?? '').trim()
+      );
+      return {
+        video: mapped,
+        searchableText: mapped.caption,
+        hasKnownCaption,
+        hasKnownDate,
+      } satisfies ExtractedVideoCandidate;
+    })(),
+    (async () => {
+      const btch = await getBtchDownloader();
+      if (!btch.ttdl) return null;
+      const res = await withTimeout(btch.ttdl(resolvedUrl), 7500);
+      const title = res?.title ? decodeHtmlEntities(res.title).trim() : '';
+      if (!res?.status || !title) return null;
+      const videoId = extractVideoIdFromUrl('TikTok', resolvedUrl);
+      return {
+        video: {
+          video_id: videoId,
+          platform: 'TikTok',
+          date: formatDateYmd(null),
+          url: resolvedUrl,
+          caption: title,
+          views: 0,
+          talent: '',
+          status: 'Tayang',
+          isLocked: false,
+        },
+        searchableText: title,
+        hasKnownCaption: true,
+        hasKnownDate: false,
+      } satisfies ExtractedVideoCandidate;
+    })(),
+    (async () => {
+      const { ok, text, finalUrl } = await safeFetchText(resolvedUrl);
+      if (!ok || !text) return null;
+      const parsed = parseTikTokVideoHtml(text, finalUrl || resolvedUrl);
+      const hasKnownCaption = !parsed.caption.startsWith('Video TikTok (');
+      const hasKnownDate =
+        /"createTime"\s*:\s*"?\d{9,12}"?/.test(text);
+      return {
+        video: parsed,
+        searchableText: parsed.caption,
+        hasKnownCaption,
+        hasKnownDate,
+      } satisfies ExtractedVideoCandidate;
+    })(),
+    (async () => {
+      const res = await fetch(
+        `https://www.tiktok.com/oembed?url=${encodeURIComponent(resolvedUrl)}`,
+        { signal: AbortSignal.timeout(6000) }
+      );
+      if (!res.ok) return null;
+      const data = (await res.json()) as {
+        title?: string;
+        author_unique_id?: string;
+      };
+      const title = data.title ? decodeHtmlEntities(data.title).trim() : '';
+      if (!title) return null;
+      const videoId = extractVideoIdFromUrl('TikTok', resolvedUrl);
+      const authorTag = data.author_unique_id
+        ? `@${data.author_unique_id.replace(/^@+/, '')}`
+        : '';
+      return {
+        video: {
+          video_id: videoId,
+          platform: 'TikTok',
+          date: formatDateYmd(null),
+          url: resolvedUrl,
+          caption: title,
+          views: 0,
+          talent: '',
+          status: 'Tayang',
+          isLocked: false,
+        },
+        searchableText: `${title} ${authorTag}`.trim(),
+        hasKnownCaption: true,
+        hasKnownDate: false,
+      } satisfies ExtractedVideoCandidate;
+    })(),
+  ]);
+
+  for (const outcome of [dlV1Res, tikWmRes, btchRes, htmlRes, oembedRes]) {
+    if (outcome.status === 'fulfilled' && outcome.value) {
+      candidates.push(outcome.value);
+    }
+  }
+
+  if (candidates.length === 0) return null;
+  return mergeExtractedCandidates(candidates, 'TikTok', resolvedUrl);
 }
 
 export async function fetchSingleVideoByUrl(
@@ -592,103 +878,204 @@ export async function fetchSingleVideoByUrl(
         }
       }
     } catch {
-      // Fallback to watch HTML / oEmbed below
+      // Fallback to watch HTML / btch-downloader / oEmbed below
     }
   }
 
-  let resolvedUrl = url;
-  try {
-    const { ok, text, finalUrl } = await safeFetchText(url);
-    resolvedUrl = finalUrl || url;
-    if (ok && text) {
-      let video: VideoItem;
-      if (platform === 'YouTube') {
-        video = parseYouTubeWatchHtml(text, resolvedUrl);
-        if (video.caption.startsWith('YouTube Video (')) {
-          try {
-            const oembedRes = await fetch(
-              `https://www.youtube.com/oembed?url=${encodeURIComponent(resolvedUrl)}&format=json`,
-              { signal: AbortSignal.timeout(6000) }
-            );
-            if (oembedRes.ok) {
-              const oembedData = (await oembedRes.json()) as { title?: string };
-              if (oembedData.title) {
-                video = { ...video, caption: oembedData.title };
-              }
-            }
-          } catch {
-            // Keep parsed video
-          }
-        }
-      } else if (platform === 'TikTok') {
-        video = parseTikTokVideoHtml(text, resolvedUrl);
-        if (video.caption.startsWith('Video TikTok (')) {
-          try {
-            const oembedRes = await fetch(
-              `https://www.tiktok.com/oembed?url=${encodeURIComponent(resolvedUrl)}`,
-              { signal: AbortSignal.timeout(6000) }
-            );
-            if (oembedRes.ok) {
-              const oembedData = (await oembedRes.json()) as { title?: string };
-              if (oembedData.title) {
-                video = { ...video, caption: oembedData.title };
-              }
-            }
-          } catch {
-            // Keep parsed video
-          }
-        }
-      } else if (platform === 'Instagram') video = parseInstagramVideoHtml(text, resolvedUrl);
-      else video = parseFacebookVideoHtml(text, resolvedUrl);
-
-      return { video, searchableText: video.caption };
-    }
-  } catch {
-    // Try oEmbed fallback for YouTube / TikTok
+  const resolvedUrl = await safeResolveSocialUrl(url);
+  if (!isAllowedSocialUrl(resolvedUrl)) {
+    return {
+      video: null,
+      note: 'Link pengalihan mengarah ke domain yang tidak diizinkan.',
+    };
   }
 
-  if (platform === 'YouTube' || platform === 'TikTok') {
-    try {
-      const targetForOembed =
-        platform === 'TikTok' && resolvedUrl === url
-          ? await safeResolveSocialUrl(url)
-          : resolvedUrl;
-      const oembedEndpoint =
-        platform === 'YouTube'
-          ? `https://www.youtube.com/oembed?url=${encodeURIComponent(targetForOembed)}&format=json`
-          : `https://www.tiktok.com/oembed?url=${encodeURIComponent(targetForOembed)}`;
-      const res = await fetch(oembedEndpoint, { signal: AbortSignal.timeout(7000) });
-      if (res.ok) {
-        const data = (await res.json()) as {
-          title?: string;
-          author_name?: string;
-          author_unique_id?: string;
+  if (platform === 'TikTok') {
+    const merged = await fetchTikTokCandidateFromOpenSource(resolvedUrl);
+    if (merged) {
+      return {
+        video: merged.video,
+        searchableText: merged.searchableText,
+        note:
+          merged.video.views === 0
+            ? 'Metadata video TikTok berhasil diambil. Jumlah views belum tersedia otomatis.'
+            : undefined,
+      };
+    }
+  }
+
+  if (platform === 'Instagram' || platform === 'Facebook') {
+    const [btchOutcome, htmlOutcome] = await Promise.allSettled([
+      (async (): Promise<ExtractedVideoCandidate | null> => {
+        const btch = await getBtchDownloader();
+        if (platform === 'Instagram' && btch.igdl) {
+          const res = await withTimeout(btch.igdl(resolvedUrl), 7500);
+          if (res?.status && Array.isArray(res.result) && res.result.length > 0) {
+            const videoId = extractVideoIdFromUrl('Instagram', resolvedUrl);
+            return {
+              video: {
+                video_id: videoId,
+                platform: 'Instagram',
+                date: formatDateYmd(null),
+                url: resolvedUrl,
+                caption: `Reels Instagram (${videoId})`,
+                views: 0,
+                talent: '',
+                status: 'Tayang',
+                isLocked: false,
+              },
+              searchableText: '',
+              hasKnownCaption: false,
+              hasKnownDate: false,
+            };
+          }
+        }
+        if (platform === 'Facebook' && btch.fbdown) {
+          const res = await withTimeout(btch.fbdown(resolvedUrl), 7500);
+          if (res?.status && (res.HD || res.Normal_video)) {
+            const videoId = extractVideoIdFromUrl('Facebook', resolvedUrl);
+            return {
+              video: {
+                video_id: videoId,
+                platform: 'Facebook',
+                date: formatDateYmd(null),
+                url: resolvedUrl,
+                caption: `Video Facebook (${videoId})`,
+                views: 0,
+                talent: '',
+                status: 'Tayang',
+                isLocked: false,
+              },
+              searchableText: '',
+              hasKnownCaption: false,
+              hasKnownDate: false,
+            };
+          }
+        }
+        return null;
+      })(),
+      (async (): Promise<ExtractedVideoCandidate | null> => {
+        const { ok, text, finalUrl } = await safeFetchText(resolvedUrl);
+        if (!ok || !text) return null;
+        const parsed =
+          platform === 'Instagram'
+            ? parseInstagramVideoHtml(text, finalUrl || resolvedUrl)
+            : parseFacebookVideoHtml(text, finalUrl || resolvedUrl);
+        const isPlaceholder =
+          parsed.caption.startsWith('Reels Instagram (') ||
+          parsed.caption.startsWith('Video Facebook (');
+        const hasKnownDate = /"(?:taken_at_timestamp|taken_at|publish_time|creation_time|uploadDate|datePublished)"/.test(
+          text
+        );
+        return {
+          video: parsed,
+          searchableText: isPlaceholder ? '' : parsed.caption,
+          hasKnownCaption: !isPlaceholder,
+          hasKnownDate,
         };
-        const videoId = extractVideoIdFromUrl(platform, targetForOembed);
-        const caption = data.title || `Video ${platform} (${videoId})`;
-        const authorTag = data.author_unique_id ? `@${data.author_unique_id}` : '';
+      })(),
+    ]);
+
+    const candidates: Array<ExtractedVideoCandidate | null> = [];
+    if (htmlOutcome.status === 'fulfilled' && htmlOutcome.value) {
+      candidates.push(htmlOutcome.value);
+    }
+    if (btchOutcome.status === 'fulfilled' && btchOutcome.value) {
+      candidates.push(btchOutcome.value);
+    }
+    if (candidates.length > 0) {
+      const merged = mergeExtractedCandidates(candidates, platform, resolvedUrl);
+      return {
+        video: merged.video,
+        searchableText: merged.searchableText,
+      };
+    }
+  }
+
+  if (platform === 'YouTube') {
+    const [htmlOutcome, btchOutcome, oembedOutcome] = await Promise.allSettled([
+      (async (): Promise<ExtractedVideoCandidate | null> => {
+        const { ok, text, finalUrl } = await safeFetchText(resolvedUrl);
+        if (!ok || !text) return null;
+        const parsed = parseYouTubeWatchHtml(text, finalUrl || resolvedUrl);
+        const isPlaceholder = parsed.caption.startsWith('YouTube Video (');
+        const hasKnownDate = /"(?:publishDate|uploadDate)"/.test(text);
+        return {
+          video: parsed,
+          searchableText: isPlaceholder ? '' : parsed.caption,
+          hasKnownCaption: !isPlaceholder,
+          hasKnownDate,
+        };
+      })(),
+      (async (): Promise<ExtractedVideoCandidate | null> => {
+        const btch = await getBtchDownloader();
+        if (!btch.youtube) return null;
+        const res = await withTimeout(btch.youtube(resolvedUrl), 7500);
+        const title = res?.title ? decodeHtmlEntities(res.title).trim() : '';
+        if (!res?.status || !title) return null;
+        const videoId = extractVideoIdFromUrl('YouTube', resolvedUrl);
         return {
           video: {
             video_id: videoId,
-            platform,
+            platform: 'YouTube',
             date: formatDateYmd(null),
-            url: targetForOembed,
-            caption,
+            url: `https://www.youtube.com/watch?v=${videoId}`,
+            caption: title,
             views: 0,
             talent: '',
             status: 'Tayang',
             isLocked: false,
           },
-          searchableText: `${caption} ${authorTag}`.trim(),
-          note: 'Metadata video berhasil diambil. Jumlah views belum tersedia otomatis dari halaman ini.',
+          searchableText: `${title} ${res.author ?? ''}`.trim(),
+          hasKnownCaption: true,
+          hasKnownDate: false,
         };
+      })(),
+      (async (): Promise<ExtractedVideoCandidate | null> => {
+        const res = await fetch(
+          `https://www.youtube.com/oembed?url=${encodeURIComponent(resolvedUrl)}&format=json`,
+          { signal: AbortSignal.timeout(6000) }
+        );
+        if (!res.ok) return null;
+        const data = (await res.json()) as { title?: string; author_name?: string };
+        const title = data.title ? decodeHtmlEntities(data.title).trim() : '';
+        if (!title) return null;
+        const videoId = extractVideoIdFromUrl('YouTube', resolvedUrl);
+        return {
+          video: {
+            video_id: videoId,
+            platform: 'YouTube',
+            date: formatDateYmd(null),
+            url: `https://www.youtube.com/watch?v=${videoId}`,
+            caption: title,
+            views: 0,
+            talent: '',
+            status: 'Tayang',
+            isLocked: false,
+          },
+          searchableText: `${title} ${data.author_name ?? ''}`.trim(),
+          hasKnownCaption: true,
+          hasKnownDate: false,
+        };
+      })(),
+    ]);
+
+    const candidates: Array<ExtractedVideoCandidate | null> = [];
+    for (const outcome of [htmlOutcome, btchOutcome, oembedOutcome]) {
+      if (outcome.status === 'fulfilled' && outcome.value) {
+        candidates.push(outcome.value);
       }
-    } catch {
-      // Ignore
+    }
+    if (candidates.length > 0) {
+      const merged = mergeExtractedCandidates(candidates, 'YouTube', resolvedUrl);
+      return {
+        video: merged.video,
+        searchableText: merged.searchableText,
+      };
     }
   }
 
-  // Still construct a trackable row with extracted video_id if platform blocked HTML fetch
+  // Fallback trackable row if platform restricted server access
   const fallbackId = extractVideoIdFromUrl(platform, resolvedUrl);
   return {
     video: {

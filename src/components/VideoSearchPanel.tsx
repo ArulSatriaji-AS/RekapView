@@ -99,7 +99,7 @@ export function VideoSearchPanel({
 
     setAddingDirect(true);
     try {
-      const res = await fetch('/api/videos/search', {
+      const res = await fetch('/api/videos/by-links', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',

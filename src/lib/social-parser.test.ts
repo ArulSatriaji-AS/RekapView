@@ -9,6 +9,10 @@ import {
   extractTikTokVideosFromHtml,
   extractVideoIdFromUrl,
   extractYouTubeVideosFromHtml,
+  mapTikTokApiDlPostsToVideos,
+  mapTikTokApiDlSingleToCandidate,
+  mapTikWmPostsToVideos,
+  mergeExtractedCandidates,
   parseHumanCount,
   parseTikTokVideoHtml,
   parseYouTubeWatchHtml,
@@ -226,5 +230,112 @@ test('parseTikTokVideoHtml extracts playCount, caption, date, and canonical URL 
   assert.match(video.caption, /@partner_tt/);
 });
 
+test('mapTikWmPostsToVideos maps TikWM posts, applies OR/AND filters, and caps at 50', () => {
+  const posts = [
+    {
+      video_id: '745000111222333',
+      title: 'Belajar trading pakai #AjaibTerminal bareng @Ajaib_Investasi',
+      create_time: 1734000000,
+      play_count: 158400,
+      author: { unique_id: 'kreator_cuans' },
+    },
+    {
+      video_id: '745000111222444',
+      title: 'Unboxing laptop kerja harian',
+      create_time: 1734001000,
+      play_count: 9200,
+      author: { unique_id: 'kreator_cuans' },
+    },
+  ];
 
+  const matched = mapTikWmPostsToVideos(
+    posts,
+    '@kreator_cuans',
+    '#AjaibTerminal #AjaibDesktop #cuantalksAjaib',
+    '@Ajaib_Investasi'
+  );
+  assert.equal(matched.length, 1);
+  assert.equal(matched[0].video_id, 'tt_745000111222333');
+  assert.equal(matched[0].platform, 'TikTok');
+  assert.equal(matched[0].views, 158400);
+  assert.equal(
+    matched[0].url,
+    'https://www.tiktok.com/@kreator_cuans/video/745000111222333'
+  );
+  assert.equal(matched[0].date, '2024-12-12');
+
+  const sixtyPosts = Array.from({ length: 60 }, (_, idx) => ({
+    video_id: `746000000000${String(idx).padStart(3, '0')}`,
+    title: `Post ${idx}`,
+    create_time: 1734000000,
+    play_count: 100 + idx,
+  }));
+  assert.equal(mapTikWmPostsToVideos(sixtyPosts, '@creator').length, 50);
+});
+
+test('mapTikTokApiDlSingleToCandidate and mergeExtractedCandidates prefer richest views, caption, and date', () => {
+  const apiDlCandidate = mapTikTokApiDlSingleToCandidate(
+    {
+      id: '747000111222999',
+      desc: 'Live #cuantalksAjaib bareng @Ajaib_Investasi',
+      createTime: 1734100000,
+      author: { url: 'https://www.tiktok.com/@host_resmi' },
+      statistics: { playCount: 42500 },
+      hashtag: ['cuantalksAjaib'],
+    },
+    'https://vt.tiktok.com/ZSYshort/'
+  );
+  assert.ok(apiDlCandidate);
+  assert.equal(apiDlCandidate.video.video_id, 'tt_747000111222999');
+  assert.equal(apiDlCandidate.video.views, 42500);
+  assert.equal(
+    apiDlCandidate.video.url,
+    'https://www.tiktok.com/@host_resmi/video/747000111222999'
+  );
+
+  const btchCandidate = {
+    video: {
+      video_id: 'tt_123',
+      platform: 'TikTok' as const,
+      date: '2026-12-15',
+      url: 'https://vt.tiktok.com/ZSYshort/',
+      caption: 'Live #cuantalksAjaib bareng @Ajaib_Investasi (extended)',
+      views: 0,
+      talent: '',
+      status: 'Tayang' as const,
+      isLocked: false,
+    },
+    searchableText: 'Live #cuantalksAjaib bareng @Ajaib_Investasi',
+    hasKnownCaption: true,
+    hasKnownDate: false,
+  };
+
+  const merged = mergeExtractedCandidates(
+    [btchCandidate, apiDlCandidate],
+    'TikTok',
+    'https://vt.tiktok.com/ZSYshort/'
+  );
+  assert.equal(merged.video.views, 42500);
+  assert.equal(merged.video.date, '2024-12-13');
+  assert.equal(
+    merged.video.url,
+    'https://www.tiktok.com/@host_resmi/video/747000111222999'
+  );
+
+  const userPosts = mapTikTokApiDlPostsToVideos(
+    [
+      {
+        id: '748000111',
+        desc: 'Tutorial #AjaibDesktop',
+        createTime: 1734000000,
+        stats: { playCount: 7777 },
+        author: { username: 'creator_tt' },
+      },
+    ],
+    '@creator_tt',
+    '#AjaibDesktop'
+  );
+  assert.equal(userPosts.length, 1);
+  assert.equal(userPosts[0].views, 7777);
+});
 
