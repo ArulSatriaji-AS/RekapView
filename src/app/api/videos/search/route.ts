@@ -2,6 +2,12 @@ import { NextRequest, NextResponse } from 'next/server';
 import { initDb } from '@/lib/db';
 import { getSessionFromRequest, isTrustedMutationRequest } from '@/lib/auth';
 import {
+  attachGuestQuotaCookie,
+  consumeDailyQuota,
+  evaluateQuotaRequest,
+  getQuotaStatusForRequest,
+} from '@/lib/quota';
+import {
   MAX_VIDEO_RESULTS,
   Platform,
   isValidPlatform,
@@ -13,8 +19,10 @@ import {
   fetchSingleVideoByUrl,
   searchAccountVideos,
 } from '@/lib/social-fetcher';
+import { detectPlatformFromUrl } from '@/lib/social-parser';
 
 export const dynamic = 'force-dynamic';
+export const maxDuration = 60;
 
 export async function POST(req: NextRequest) {
   if (!isTrustedMutationRequest(req)) {
@@ -45,6 +53,12 @@ export async function POST(req: NextRequest) {
         : []
     );
 
+    const { quota, identity } = await getQuotaStatusForRequest(req);
+    const withCookie = (res: NextResponse) => {
+      attachGuestQuotaCookie(res, identity);
+      return res;
+    };
+
     const keyword = (body.keyword ?? '').trim();
     const tagAccount = (body.tagAccount ?? '').trim();
 
@@ -64,49 +78,161 @@ export async function POST(req: NextRequest) {
       (typeof body.directUrlsText === 'string' && body.directUrlsText.trim().length > 0)
     ) {
       if (rawBulkList.length === 0) {
-        return NextResponse.json(
-          {
-            videos: [],
-            error:
-              'Masukkan minimal satu link video yang valid (diawali http:// atau https://).',
-          },
-          { status: 400 }
+        return withCookie(
+          NextResponse.json(
+            {
+              videos: [],
+              quota,
+              error:
+                'Masukkan minimal satu link video yang valid (diawali http:// atau https://).',
+            },
+            { status: 400 }
+          )
         );
       }
 
-      if (rawBulkList.length === 1 && !keyword && !tagAccount) {
-        const { video, note } = await fetchSingleVideoByUrl(rawBulkList[0]);
-        if (!video) {
-          return NextResponse.json(
-            { videos: [], error: note || 'Link video tidak valid.' },
+      const detectedPlatforms = Array.from(
+        new Set(
+          rawBulkList
+            .map((link) => detectPlatformFromUrl(link))
+            .filter((p): p is Platform => Boolean(p))
+        )
+      );
+
+      if (detectedPlatforms.length === 0) {
+        return withCookie(
+          NextResponse.json(
+            {
+              videos: [],
+              quota,
+              error:
+                'Tidak ada link video valid dari YouTube, TikTok, Instagram, atau Facebook.',
+            },
             { status: 400 }
+          )
+        );
+      }
+
+      if (quota.platform) {
+        const conflicting = detectedPlatforms.find((p) => p !== quota.platform);
+        if (conflicting) {
+          const evalConflict = evaluateQuotaRequest({
+            currentPlatform: quota.platform,
+            videosUsed: quota.videosUsed,
+            requestedPlatform: conflicting,
+          });
+          return withCookie(
+            NextResponse.json(
+              { videos: [], quota, error: evalConflict.error },
+              { status: 429 }
+            )
           );
         }
-        const lockedVideos = await applyDuplicateLocks([video], userId, guestLockedSet);
-        return NextResponse.json({ videos: lockedVideos, note });
-      }
-
-      const { videos, invalidCount, filteredOutCount, note } =
-        await fetchBulkVideosByUrls(rawBulkList, keyword, tagAccount);
-
-      if (videos.length === 0 && invalidCount > 0 && filteredOutCount === 0) {
-        return NextResponse.json(
-          {
-            videos: [],
-            error:
-              note ||
-              'Tidak ada link video valid dari YouTube, TikTok, Instagram, atau Facebook.',
-          },
-          { status: 400 }
+      } else if (detectedPlatforms.length > 1) {
+        return withCookie(
+          NextResponse.json(
+            {
+              videos: [],
+              quota,
+              error:
+                'Kuota harian hanya berlaku untuk 1 platform per hari. Pastikan seluruh link berasal dari platform yang sama.',
+            },
+            { status: 400 }
+          )
         );
       }
 
+      const targetPlatform = quota.platform ?? detectedPlatforms[0];
+      const evaluation = evaluateQuotaRequest({
+        currentPlatform: quota.platform,
+        videosUsed: quota.videosUsed,
+        requestedPlatform: targetPlatform,
+        requestedCount: rawBulkList.length,
+      });
+
+      if (!evaluation.allowed) {
+        return withCookie(
+          NextResponse.json(
+            { videos: [], quota, error: evaluation.error },
+            { status: evaluation.status }
+          )
+        );
+      }
+
+      const urlsToFetch = rawBulkList.slice(0, evaluation.limitToFetch);
+      const wasTrimmedByQuota = rawBulkList.length > urlsToFetch.length;
+
+      if (urlsToFetch.length === 1 && !keyword && !tagAccount) {
+        const { video, note } = await fetchSingleVideoByUrl(urlsToFetch[0]);
+        if (!video) {
+          return withCookie(
+            NextResponse.json(
+              { videos: [], quota, error: note || 'Link video tidak valid.' },
+              { status: 400 }
+            )
+          );
+        }
+        const updatedQuota = await consumeDailyQuota(identity, targetPlatform, 1);
+        const lockedVideos = await applyDuplicateLocks([video], userId, guestLockedSet);
+        return withCookie(
+          NextResponse.json({
+            videos: lockedVideos,
+            note,
+            quota: updatedQuota,
+          })
+        );
+      }
+
+      const { videos, fetchedCount, invalidCount, filteredOutCount, note } =
+        await fetchBulkVideosByUrls(
+          urlsToFetch,
+          keyword,
+          tagAccount,
+          evaluation.limitToFetch
+        );
+
+      if (videos.length === 0 && invalidCount > 0 && filteredOutCount === 0) {
+        return withCookie(
+          NextResponse.json(
+            {
+              videos: [],
+              quota,
+              error:
+                note ||
+                'Tidak ada link video valid dari YouTube, TikTok, Instagram, atau Facebook.',
+            },
+            { status: 400 }
+          )
+        );
+      }
+
+      const deductedCount = Math.min(evaluation.remaining, fetchedCount);
+      const updatedQuota =
+        deductedCount > 0
+          ? await consumeDailyQuota(identity, targetPlatform, deductedCount)
+          : quota;
+
+      const finalNote = wasTrimmedByQuota
+        ? [
+            note,
+            `Diproses ${urlsToFetch.length} link sesuai sisa kuota harian (${evaluation.remaining} video).`,
+          ]
+            .filter(Boolean)
+            .join(' ')
+        : note;
+
       const lockedVideos = await applyDuplicateLocks(
-        videos.slice(0, MAX_VIDEO_RESULTS),
+        videos.slice(0, evaluation.limitToFetch),
         userId,
         guestLockedSet
       );
-      return NextResponse.json({ videos: lockedVideos, note });
+      return withCookie(
+        NextResponse.json({
+          videos: lockedVideos,
+          note: finalNote,
+          quota: updatedQuota,
+        })
+      );
     }
 
     // Mode 2: Connected Account search
@@ -126,9 +252,11 @@ export async function POST(req: NextRequest) {
         if (found.rows.length > 0) {
           const acc = found.rows[0] as Record<string, unknown>;
           if (acc.status !== 'connected') {
-            return NextResponse.json(
-              { videos: [], error: 'Akun belum terverifikasi. Cek bio terlebih dahulu.' },
-              { status: 400 }
+            return withCookie(
+              NextResponse.json(
+                { videos: [], quota, error: 'Akun belum terverifikasi. Cek bio terlebih dahulu.' },
+                { status: 400 }
+              )
             );
           }
           if (isValidPlatform(acc.platform)) platform = acc.platform;
@@ -140,37 +268,74 @@ export async function POST(req: NextRequest) {
     }
 
     if (!platform || !username) {
-      return NextResponse.json(
-        { videos: [], error: 'Pilih akun terhubung terlebih dahulu.' },
-        { status: 400 }
+      return withCookie(
+        NextResponse.json(
+          { videos: [], quota, error: 'Pilih akun terhubung terlebih dahulu.' },
+          { status: 400 }
+        )
       );
     }
 
-    const { videos, unfilteredVideos, note } = await searchAccountVideos(
-      platform,
-      username,
-      keyword,
-      tagAccount
+    // Check daily 1-platform + max-50 quota BEFORE invoking Apify / YouTube API
+    const evaluation = evaluateQuotaRequest({
+      currentPlatform: quota.platform,
+      videosUsed: quota.videosUsed,
+      requestedPlatform: platform,
+      requestedCount: MAX_VIDEO_RESULTS,
+    });
+
+    if (!evaluation.allowed) {
+      return withCookie(
+        NextResponse.json(
+          { videos: [], quota, error: evaluation.error },
+          { status: evaluation.status }
+        )
+      );
+    }
+
+    const { videos, unfilteredVideos, note, needsManualLinks, message } =
+      await searchAccountVideos(
+        platform,
+        username,
+        keyword,
+        tagAccount,
+        evaluation.limitToFetch
+      );
+
+    const apiReturnedCount = Math.min(
+      evaluation.remaining,
+      Math.max(videos.length, unfilteredVideos?.length ?? 0)
     );
+
+    const updatedQuota =
+      apiReturnedCount > 0
+        ? await consumeDailyQuota(identity, platform, apiReturnedCount)
+        : quota;
+
     const checkedVideos = await applyDuplicateLocks(
-      videos.slice(0, MAX_VIDEO_RESULTS),
+      videos.slice(0, evaluation.limitToFetch),
       userId,
       guestLockedSet
     );
     const checkedUnfiltered =
       Array.isArray(unfilteredVideos) && unfilteredVideos.length > 0
         ? await applyDuplicateLocks(
-            unfilteredVideos.slice(0, MAX_VIDEO_RESULTS),
+            unfilteredVideos.slice(0, evaluation.limitToFetch),
             userId,
             guestLockedSet
           )
         : undefined;
 
-    return NextResponse.json({
-      videos: checkedVideos.slice(0, MAX_VIDEO_RESULTS),
-      unfilteredVideos: checkedUnfiltered,
-      note,
-    });
+    return withCookie(
+      NextResponse.json({
+        videos: checkedVideos.slice(0, evaluation.limitToFetch),
+        unfilteredVideos: checkedUnfiltered,
+        note,
+        needsManualLinks: Boolean(needsManualLinks),
+        message,
+        quota: updatedQuota,
+      })
+    );
   } catch {
     return NextResponse.json(
       { videos: [], error: 'Gagal mencari video. Silakan coba kembali.' },

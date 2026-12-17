@@ -88,6 +88,17 @@ export async function initDb(): Promise<Client> {
         )
       `);
 
+      await client.execute(`
+        CREATE TABLE IF NOT EXISTS daily_usage (
+          user_key TEXT NOT NULL,
+          usage_date TEXT NOT NULL,
+          platform TEXT NOT NULL,
+          videos_used INTEGER NOT NULL DEFAULT 0,
+          updated_at TEXT NOT NULL,
+          PRIMARY KEY (user_key, usage_date)
+        )
+      `);
+
       // Safe migration for pre-existing tables created before user_id support
       await ensureColumnExists(client, 'accounts', 'user_id', 'INTEGER');
       await ensureColumnExists(client, 'reported_videos', 'user_id', 'INTEGER');

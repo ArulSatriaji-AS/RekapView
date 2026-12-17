@@ -1,5 +1,6 @@
 'use client';
 
+import { useState } from 'react';
 import {
   VideoItem,
   VideoStatus,
@@ -7,6 +8,9 @@ import {
   formatViews,
   isSafeHttpUrl,
 } from '@/lib/rekap-utils';
+
+const TIKTOK_LINK_EXTRACTOR_SCRIPT =
+  "javascript:(()=>{const l=[...new Set([...document.querySelectorAll('a[href*=\"/video/\"]')].map(a=>a.href.split('?')[0]))];if(!l.length){alert('Belum ada link video. Scroll profil sebentar lalu coba lagi.');return;}const t=l.join('\\n');if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(t).then(()=>alert(l.length+' link disalin! Tempel ke RekapView.'),()=>prompt('Salin link berikut:',t));}else{prompt('Salin link berikut:',t);}})()";
 
 interface VideoResultsTableProps {
   videos: VideoItem[];
@@ -18,6 +22,7 @@ interface VideoResultsTableProps {
   resetting?: boolean;
   statusMessage: { type: 'info' | 'error' | 'success'; text: string } | null;
   fallbackAllVideos?: VideoItem[];
+  manualTikTokHelper?: { username: string; message?: string } | null;
   onShowAllFallbackVideos?: () => void;
   onToggleSelect: (videoId: string) => void;
   onToggleSelectAll: () => void;
@@ -43,6 +48,7 @@ export function VideoResultsTable({
   resetting = false,
   statusMessage,
   fallbackAllVideos = [],
+  manualTikTokHelper = null,
   onShowAllFallbackVideos,
   onToggleSelect,
   onToggleSelectAll,
@@ -53,14 +59,119 @@ export function VideoResultsTable({
   onUnlockVideo,
   onRequestReset,
 }: VideoResultsTableProps) {
+  const [copiedScript, setCopiedScript] = useState(false);
+
   const { selectedCount, totalViews } = calculateSelectionSummary(videos, selectedIds);
   const unlockedVideos = videos.filter((v) => !v.isLocked);
   const allUnlockedSelected =
     unlockedVideos.length > 0 &&
     unlockedVideos.every((v) => selectedIds.has(v.video_id));
 
+  async function handleCopyExtractorScript() {
+    let copied = false;
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(TIKTOK_LINK_EXTRACTOR_SCRIPT);
+        copied = true;
+      }
+    } catch {
+      copied = false;
+    }
+
+    if (!copied) {
+      try {
+        const textarea = document.createElement('textarea');
+        textarea.value = TIKTOK_LINK_EXTRACTOR_SCRIPT;
+        textarea.setAttribute('readonly', '');
+        textarea.style.position = 'fixed';
+        textarea.style.opacity = '0';
+        document.body.appendChild(textarea);
+        textarea.select();
+        copied = document.execCommand('copy');
+        document.body.removeChild(textarea);
+      } catch {
+        copied = false;
+      }
+    }
+
+    if (copied) {
+      setCopiedScript(true);
+      window.setTimeout(() => setCopiedScript(false), 3000);
+    }
+  }
+
   return (
     <section id="rekap" className="scroll-mt-24 space-y-6">
+      {manualTikTokHelper && (
+        <div
+          data-testid="tiktok-manual-helper"
+          role="status"
+          className="neu-extruded rounded-2xl p-5 sm:p-6 border border-[#1F54DE]/20 space-y-4"
+        >
+          <div className="flex items-start gap-3">
+            <div className="neu-inset w-9 h-9 rounded-xl flex items-center justify-center shrink-0 text-[#1F54DE]">
+              <svg
+                width="18"
+                height="18"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <circle cx="12" cy="12" r="10" />
+                <path d="M12 16v-4" />
+                <path d="M12 8h.01" />
+              </svg>
+            </div>
+            <div className="min-w-0">
+              <h3 className="text-sm sm:text-base font-bold text-[#0B162C]">
+                Ambil Link Video @{manualTikTokHelper.username} dari Browser
+              </h3>
+              <p className="mt-1 text-sm text-[#0B162C]/80 leading-relaxed">
+                TikTok membatasi pembacaan profil otomatis dari server cloud. Ambil daftar link langsung dari browser Anda lalu tempel ke kotak{' '}
+                <strong className="font-semibold text-[#1F54DE]">
+                  Tambah via Link Video
+                </strong>{' '}
+                di atas.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3">
+            <a
+              href={`https://www.tiktok.com/@${encodeURIComponent(
+                manualTikTokHelper.username
+              )}`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="neu-btn-primary inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-semibold whitespace-nowrap"
+            >
+              Buka Profil @{manualTikTokHelper.username}
+            </a>
+
+            <button
+              type="button"
+              onClick={handleCopyExtractorScript}
+              className="neu-btn-secondary inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-semibold text-[#0B162C] hover:text-[#1F54DE] whitespace-nowrap cursor-pointer"
+            >
+              {copiedScript ? 'Skrip Disalin!' : 'Salin Skrip Ambil Link'}
+            </button>
+          </div>
+
+          <div className="neu-inset rounded-xl px-4 py-3 text-xs text-[#0B162C]/75 space-y-1 leading-relaxed">
+            <p>
+              1. Buka profil <span className="font-semibold text-[#0B162C]">@{manualTikTokHelper.username}</span> di tab baru, lalu scroll sebentar agar video termuat.
+            </p>
+            <p>
+              2. Klik <span className="font-semibold text-[#1F54DE]">Salin Skrip Ambil Link</span>, buka Console browser (F12) atau tempel di address bar (pastikan awalan <code className="font-mono text-[#0B162C]">javascript:</code> tidak hilang) lalu tekan Enter, dan tempel daftar link ke kotak <span className="font-semibold text-[#0B162C]">Tambah via Link Video</span> di atas.
+            </p>
+          </div>
+        </div>
+      )}
+
       {statusMessage && (
         <div
           role="status"

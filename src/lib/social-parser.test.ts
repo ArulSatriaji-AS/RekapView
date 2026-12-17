@@ -13,6 +13,8 @@ import {
   extractVideoIdFromUrl,
   extractYouTubeVideosFromHtml,
   filterTikWmPostsByAuthor,
+  mapApifyInstagramItemsToVideos,
+  mapApifyTikTokItemsToVideos,
   mapTikTokApiDlPostsToVideos,
   mapTikTokApiDlSingleToCandidate,
   mapTikWmPostsToVideos,
@@ -442,5 +444,88 @@ test('extractTikTokVideoUrlsFromDuckDuckGoHtml extracts unique video URLs from d
     'https://www.tiktok.com/@brand_resmi/video/749000111222333',
   ]);
 });
+
+test('mapApifyTikTokItemsToVideos maps Apify TikTok dataset items and applies Hashtag + Tag Akun filters', () => {
+  const apifyItems = [
+    {
+      id: '751000111222333',
+      webVideoUrl: 'https://www.tiktok.com/@kreator_tt/video/751000111222333',
+      text: 'Strategi baru #AjaibTerminal bersama @ajaib_investasi',
+      createTimeISO: '2026-12-10T08:00:00.000Z',
+      playCount: 98500,
+      authorMeta: { name: 'kreator_tt' },
+      hashtags: [{ name: 'AjaibTerminal' }],
+      mentions: ['ajaib_investasi'],
+    },
+    {
+      id: '751000111222444',
+      webVideoUrl: 'https://www.tiktok.com/@kreator_tt/video/751000111222444',
+      text: 'Vlog santai harian',
+      createTime: 1765353600,
+      playCount: 1200,
+      authorMeta: { name: 'kreator_tt' },
+    },
+  ];
+
+  const all = mapApifyTikTokItemsToVideos(apifyItems, '@kreator_tt');
+  assert.equal(all.length, 2);
+  assert.equal(all[0].views, 98500);
+  assert.equal(all[0].date, '2026-12-10');
+
+  const filtered = mapApifyTikTokItemsToVideos(
+    apifyItems,
+    '@kreator_tt',
+    '#AjaibTerminal',
+    '@ajaib_investasi'
+  );
+  assert.equal(filtered.length, 1);
+  assert.equal(filtered[0].video_id, 'tt_751000111222333');
+
+  const capped = mapApifyTikTokItemsToVideos(apifyItems, '@kreator_tt', undefined, undefined, 1);
+  assert.equal(capped.length, 1);
+});
+
+test('mapApifyInstagramItemsToVideos maps apify/instagram-scraper items, prefers videoPlayCount/videoViewCount, and filters', () => {
+  const igItems = [
+    {
+      id: '3500001',
+      shortCode: 'C9ReelSatu',
+      url: 'https://www.instagram.com/reel/C9ReelSatu/',
+      caption: 'Review fitur #AjaibTerminal bareng @ajaib_investasi',
+      timestamp: '2026-12-11T10:15:00.000Z',
+      videoPlayCount: 45600,
+      ownerUsername: 'kreator_ig',
+      hashtags: ['AjaibTerminal'],
+      mentions: ['ajaib_investasi'],
+    },
+    {
+      id: '3500002',
+      shortCode: 'C9ReelDua',
+      url: 'https://www.instagram.com/reel/C9ReelDua/',
+      caption: 'Daily routine tanpa hashtag target',
+      timestamp: '2026-12-10T09:00:00.000Z',
+      videoViewCount: 8900,
+      ownerUsername: 'kreator_ig',
+    },
+  ];
+
+  const all = mapApifyInstagramItemsToVideos(igItems, 'kreator_ig');
+  assert.equal(all.length, 2);
+  assert.equal(all[0].video_id, 'ig_C9ReelSatu');
+  assert.equal(all[0].platform, 'Instagram');
+  assert.equal(all[0].views, 45600);
+  assert.equal(all[0].date, '2026-12-11');
+  assert.equal(all[1].views, 8900);
+
+  const filtered = mapApifyInstagramItemsToVideos(
+    igItems,
+    'kreator_ig',
+    '#AjaibTerminal',
+    '@ajaib_investasi'
+  );
+  assert.equal(filtered.length, 1);
+  assert.equal(filtered[0].video_id, 'ig_C9ReelSatu');
+});
+
 
 

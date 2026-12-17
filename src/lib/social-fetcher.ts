@@ -8,6 +8,8 @@ import {
   matchesVideoFilters,
 } from './rekap-utils';
 import {
+  ApifyInstagramDatasetItem,
+  ApifyTikTokDatasetItem,
   ExtractedVideoCandidate,
   TikTokApiDlSingleContent,
   TikTokApiDlUserPostRecord,
@@ -18,12 +20,14 @@ import {
   doesTikTokOembedMatchUsername,
   extractFacebookVideosFromHtml,
   extractInstagramVideosFromHtml,
-  extractTikTokVideoUrlsFromDuckDuckGoHtml,
   extractTikTokVideosFromHtml,
   extractVideoIdFromUrl,
   extractYouTubeVideosFromHtml,
   filterTikWmPostsByAuthor,
   isTikTokBlockedHtml,
+  mapApifyInstagramItemsToVideos,
+  mapApifyTikTokItemsToVideos,
+  mapTikTokApiDlPostsToVideos,
   mapTikTokApiDlSingleToCandidate,
   mapTikWmPostsToVideos,
   mergeExtractedCandidates,
@@ -352,13 +356,15 @@ export async function verifyTikTokViaOembed(
 async function fetchYouTubeVideosViaApi(
   username: string,
   keyword?: string,
-  tagAccount?: string
-): Promise<{ videos: VideoItem[]; note?: string }> {
+  tagAccount?: string,
+  maxResults: number = MAX_VIDEO_RESULTS
+): Promise<{ videos: VideoItem[]; unfilteredVideos?: VideoItem[]; note?: string }> {
   const apiKey = process.env.YOUTUBE_API_KEY?.trim();
   if (!apiKey) {
     throw new Error('YOUTUBE_API_KEY_MISSING');
   }
 
+  const limitKuota = Math.max(1, Math.min(MAX_VIDEO_RESULTS, maxResults));
   const handle = username.replace(/^@+/, '');
   const keyParam = encodeURIComponent(apiKey);
 
@@ -416,11 +422,11 @@ async function fetchYouTubeVideosViaApi(
     };
   }
 
-  // 2. Fetch latest up to 50 videos from uploads playlist
+  // 2. Fetch latest up to limitKuota videos from uploads playlist
   const playlistRes = await fetch(
     `https://www.googleapis.com/youtube/v3/playlistItems?part=snippet&playlistId=${encodeURIComponent(
       uploadsPlaylistId
-    )}&maxResults=${MAX_VIDEO_RESULTS}&key=${keyParam}`,
+    )}&maxResults=${limitKuota}&key=${keyParam}`,
     { signal: AbortSignal.timeout(8000) }
   );
 
@@ -446,13 +452,13 @@ async function fetchYouTubeVideosViaApi(
   const videoIds = rawItems
     .map((item) => item.snippet?.resourceId?.videoId)
     .filter((id): id is string => Boolean(id))
-    .slice(0, MAX_VIDEO_RESULTS);
+    .slice(0, limitKuota);
 
   if (videoIds.length === 0) {
     return { videos: [] };
   }
 
-  // 3. Fetch full snippet + statistics (viewCount) for up to 50 video IDs
+  // 3. Fetch full snippet + statistics (viewCount) for up to limitKuota video IDs
   const videosRes = await fetch(
     `https://www.googleapis.com/youtube/v3/videos?part=snippet,statistics&id=${encodeURIComponent(
       videoIds.join(',')
@@ -483,6 +489,7 @@ async function fetchYouTubeVideosViaApi(
     }>;
   };
 
+  const allFetched: VideoItem[] = [];
   const results: VideoItem[] = [];
   for (const item of videosData.items ?? []) {
     const id = item.id;
@@ -493,9 +500,7 @@ async function fetchYouTubeVideosViaApi(
     const channelTitle = item.snippet?.channelTitle ?? '';
     const combinedText = `${title} ${desc} ${tags} ${channelTitle}`.trim();
 
-    if (!matchesVideoFilters(combinedText, keyword, tagAccount)) continue;
-
-    results.push({
+    const mapped: VideoItem = {
       video_id: id,
       platform: 'YouTube',
       date: formatDateYmd(item.snippet?.publishedAt),
@@ -505,22 +510,42 @@ async function fetchYouTubeVideosViaApi(
       talent: '',
       status: 'Tayang',
       isLocked: false,
-    });
+    };
+
+    allFetched.push(mapped);
+    if (matchesVideoFilters(combinedText, keyword, tagAccount)) {
+      results.push(mapped);
+    }
   }
 
-  return { videos: results.slice(0, MAX_VIDEO_RESULTS) };
+  const slicedResults = results.slice(0, limitKuota);
+  return {
+    videos: slicedResults,
+    unfilteredVideos:
+      slicedResults.length === 0 && allFetched.length > 0
+        ? allFetched.slice(0, limitKuota)
+        : undefined,
+  };
 }
 
 export async function searchAccountVideos(
   platform: Platform,
   username: string,
   keyword?: string,
-  tagAccount?: string
-): Promise<{ videos: VideoItem[]; unfilteredVideos?: VideoItem[]; note?: string }> {
+  tagAccount?: string,
+  maxResults: number = MAX_VIDEO_RESULTS
+): Promise<{
+  videos: VideoItem[];
+  unfilteredVideos?: VideoItem[];
+  note?: string;
+  needsManualLinks?: boolean;
+  message?: string;
+}> {
+  const limitKuota = Math.max(1, Math.min(MAX_VIDEO_RESULTS, maxResults));
   if (platform === 'YouTube') {
     if (process.env.YOUTUBE_API_KEY?.trim()) {
       try {
-        return await fetchYouTubeVideosViaApi(username, keyword, tagAccount);
+        return await fetchYouTubeVideosViaApi(username, keyword, tagAccount, limitKuota);
       } catch {
         // Fallback to HTML parser below
       }
@@ -539,7 +564,7 @@ export async function searchAccountVideos(
       }
       const videos = extractYouTubeVideosFromHtml(text, keyword, tagAccount).slice(
         0,
-        MAX_VIDEO_RESULTS
+        limitKuota
       );
       return {
         videos,
@@ -558,35 +583,81 @@ export async function searchAccountVideos(
 
   if (platform === 'TikTok') {
     const cleanHandle = username.trim().replace(/^@+/, '').toLowerCase();
+
+    // 1. Jika APIFY_API_TOKEN tersedia, tarik lewat Apify resmi (clockworks~tiktok-scraper)
+    const apifyToken = process.env.APIFY_API_TOKEN?.trim();
+    const rawActorId = process.env.APIFY_ACTOR_ID?.trim() || 'clockworks~tiktok-scraper';
+    let apifyNote: string | undefined;
+
+    if (apifyToken) {
+      const normalizedActorId = rawActorId.replace(/\//g, '~');
+      if (/^[a-zA-Z0-9._~-]+$/.test(normalizedActorId)) {
+        try {
+          const apifyUrl = `https://api.apify.com/v2/acts/${encodeURIComponent(
+            normalizedActorId
+          )}/run-sync-get-dataset-items?limit=${limitKuota}`;
+
+          const apifyRes = await fetch(apifyUrl, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Accept: 'application/json',
+              Authorization: `Bearer ${apifyToken}`,
+            },
+            body: JSON.stringify({
+              profiles: [cleanHandle],
+              resultsPerPage: limitKuota,
+            }),
+            signal: AbortSignal.timeout(45000),
+          });
+
+          if (apifyRes.ok) {
+            const items = (await apifyRes.json()) as ApifyTikTokDatasetItem[];
+            if (Array.isArray(items) && items.length > 0) {
+              const videos = mapApifyTikTokItemsToVideos(
+                items,
+                cleanHandle,
+                keyword,
+                tagAccount,
+                limitKuota
+              );
+              const unfilteredVideos =
+                videos.length === 0
+                  ? mapApifyTikTokItemsToVideos(items, cleanHandle, undefined, undefined, limitKuota)
+                  : undefined;
+
+              return {
+                videos,
+                unfilteredVideos,
+                note:
+                  videos.length === 0
+                    ? `Berhasil membaca ${items.length} video dari akun @${cleanHandle}, namun tidak ada yang cocok dengan filter hashtag/tag akun.`
+                    : undefined,
+              };
+            }
+          } else {
+            apifyNote =
+              'Layanan penarikan profil TikTok otomatis sedang mencapai batas atau tidak merespons. Gunakan fitur "Tambah via Link Video" di bawah.';
+          }
+        } catch {
+          apifyNote =
+            'Koneksi penarikan profil TikTok otomatis melewati batas waktu. Gunakan fitur "Tambah via Link Video" di bawah.';
+        }
+      }
+    }
+
     const tikWmPostHeaders: Record<string, string> = {
       'User-Agent': BROWSER_HEADERS['User-Agent'],
       Accept: 'application/json',
       'Content-Type': 'application/x-www-form-urlencoded',
     };
 
-    const formatSourceDiag = (
-      resStatus?: number,
-      apiCode?: number,
-      apiMsg?: string,
-      extra?: string
-    ): string => {
-      const parts: string[] = [];
-      if (typeof resStatus === 'number') parts.push(`HTTP ${resStatus}`);
-      if (typeof apiCode === 'number') {
-        const cleanMsg = apiMsg ? `: ${apiMsg.slice(0, 60)}` : '';
-        parts.push(`code=${apiCode}${cleanMsg}`);
-      }
-      if (extra) parts.push(extra);
-      return parts.join(', ') || '0 video';
-    };
-
-    // Sumber A: TikWM POST User Posts
-    let diagA = 'tidak dijalankan';
+    // 2. Sumber TikWM POST User Posts
     let profileRawPosts: TikWmVideoRecord[] = [];
     try {
       const bodyA = new URLSearchParams({
         unique_id: cleanHandle,
-        count: String(MAX_VIDEO_RESULTS),
+        count: String(limitKuota),
         cursor: '0',
       }).toString();
 
@@ -594,13 +665,11 @@ export async function searchAccountVideos(
         method: 'POST',
         headers: tikWmPostHeaders,
         body: bodyA,
-        signal: AbortSignal.timeout(9500),
+        signal: AbortSignal.timeout(9000),
       });
 
       if (tikWmRes.ok) {
         const tikWmJson = (await tikWmRes.json()) as {
-          code?: number;
-          msg?: string;
           data?: { videos?: TikWmVideoRecord[] } | TikWmVideoRecord[];
         };
         profileRawPosts = Array.isArray(tikWmJson.data)
@@ -608,18 +677,9 @@ export async function searchAccountVideos(
           : Array.isArray(tikWmJson.data?.videos)
           ? tikWmJson.data.videos
           : [];
-        diagA = formatSourceDiag(
-          tikWmRes.status,
-          tikWmJson.code,
-          tikWmJson.msg,
-          `${profileRawPosts.length} video`
-        );
-      } else {
-        diagA = formatSourceDiag(tikWmRes.status, undefined, undefined, 'gagal');
       }
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'gangguan jaringan';
-      diagA = `error (${msg.slice(0, 60)})`;
+    } catch {
+      // Lanjut ke sumber berikutnya
     }
 
     if (profileRawPosts.length > 0) {
@@ -628,10 +688,10 @@ export async function searchAccountVideos(
         cleanHandle,
         keyword,
         tagAccount
-      ).slice(0, MAX_VIDEO_RESULTS);
+      ).slice(0, limitKuota);
       const unfilteredVideos =
         videos.length === 0
-          ? mapTikWmPostsToVideos(profileRawPosts, cleanHandle).slice(0, MAX_VIDEO_RESULTS)
+          ? mapTikWmPostsToVideos(profileRawPosts, cleanHandle).slice(0, limitKuota)
           : undefined;
 
       return {
@@ -644,13 +704,12 @@ export async function searchAccountVideos(
       };
     }
 
-    // Sumber B: TikWM POST Feed Search (strictly filtered by author.unique_id === cleanHandle)
-    let diagB = 'tidak dijalankan';
+    // 3. Sumber TikWM POST Feed Search (strictly filtered by author.unique_id === cleanHandle)
     let authorMatchedPosts: TikWmVideoRecord[] = [];
     try {
       const bodyB = new URLSearchParams({
         keywords: cleanHandle,
-        count: String(MAX_VIDEO_RESULTS),
+        count: String(limitKuota),
         cursor: '0',
       }).toString();
 
@@ -658,13 +717,11 @@ export async function searchAccountVideos(
         method: 'POST',
         headers: tikWmPostHeaders,
         body: bodyB,
-        signal: AbortSignal.timeout(9500),
+        signal: AbortSignal.timeout(9000),
       });
 
       if (searchRes.ok) {
         const searchJson = (await searchRes.json()) as {
-          code?: number;
-          msg?: string;
           data?: { videos?: TikWmVideoRecord[] } | TikWmVideoRecord[];
         };
         const rawSearchPosts = Array.isArray(searchJson.data)
@@ -673,18 +730,9 @@ export async function searchAccountVideos(
           ? searchJson.data.videos
           : [];
         authorMatchedPosts = filterTikWmPostsByAuthor(rawSearchPosts, cleanHandle);
-        diagB = formatSourceDiag(
-          searchRes.status,
-          searchJson.code,
-          searchJson.msg,
-          `total ${rawSearchPosts.length}, cocok @${cleanHandle}: ${authorMatchedPosts.length}`
-        );
-      } else {
-        diagB = formatSourceDiag(searchRes.status, undefined, undefined, 'gagal');
       }
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'gangguan jaringan';
-      diagB = `error (${msg.slice(0, 60)})`;
+    } catch {
+      // Lanjut ke sumber berikutnya
     }
 
     if (authorMatchedPosts.length > 0) {
@@ -693,10 +741,10 @@ export async function searchAccountVideos(
         cleanHandle,
         keyword,
         tagAccount
-      ).slice(0, MAX_VIDEO_RESULTS);
+      ).slice(0, limitKuota);
       const unfilteredVideos =
         videos.length === 0
-          ? mapTikWmPostsToVideos(authorMatchedPosts, cleanHandle).slice(0, MAX_VIDEO_RESULTS)
+          ? mapTikWmPostsToVideos(authorMatchedPosts, cleanHandle).slice(0, limitKuota)
           : undefined;
 
       return {
@@ -709,88 +757,48 @@ export async function searchAccountVideos(
       };
     }
 
-    // Sumber C: Web Index Link Discovery (DuckDuckGo HTML) + Parallel Single-Video Resolver
-    let diagC = 'tidak dijalankan';
+    // 4. Fallback @tobyg74/tiktok-api-dl GetUserPosts
     try {
-      const ddgQuery = `site:tiktok.com/@${cleanHandle}/video`;
-      const ddgUrl = `https://html.duckduckgo.com/html/?q=${encodeURIComponent(ddgQuery)}`;
-      const ddgRes = await fetch(ddgUrl, {
-        headers: {
-          'User-Agent': BROWSER_HEADERS['User-Agent'],
-          Accept: BROWSER_HEADERS.Accept,
-          'Accept-Language': BROWSER_HEADERS['Accept-Language'],
-        },
-        signal: AbortSignal.timeout(9500),
-      });
-
-      if (ddgRes.ok) {
-        const ddgHtml = await ddgRes.text();
-        const discoveredUrls = extractTikTokVideoUrlsFromDuckDuckGoHtml(
-          ddgHtml,
-          cleanHandle,
-          MAX_VIDEO_RESULTS
+      const tiktokDl = await getTikTokApiDl();
+      if (tiktokDl.GetUserPosts) {
+        const dlRes = await withTimeout(
+          tiktokDl.GetUserPosts(cleanHandle, { postLimit: limitKuota }),
+          6000
         );
+        if (
+          dlRes?.status === 'success' &&
+          Array.isArray(dlRes.result) &&
+          dlRes.result.length > 0
+        ) {
+          const videos = mapTikTokApiDlPostsToVideos(
+            dlRes.result,
+            cleanHandle,
+            keyword,
+            tagAccount
+          ).slice(0, limitKuota);
+          const unfilteredVideos =
+            videos.length === 0
+              ? mapTikTokApiDlPostsToVideos(dlRes.result, cleanHandle).slice(0, limitKuota)
+              : undefined;
 
-        if (discoveredUrls.length > 0) {
-          const settled = await Promise.allSettled(
-            discoveredUrls.map((videoUrl) => fetchSingleVideoByUrl(videoUrl))
-          );
-
-          const seenIds = new Set<string>();
-          const resolvedEntries: Array<{ video: VideoItem; searchableText: string }> = [];
-          for (const outcome of settled) {
-            if (outcome.status === 'fulfilled' && outcome.value.video) {
-              const entry = outcome.value;
-              if (seenIds.has(entry.video!.video_id)) continue;
-              seenIds.add(entry.video!.video_id);
-              resolvedEntries.push({
-                video: entry.video!,
-                searchableText: entry.searchableText ?? entry.video!.caption,
-              });
-            }
-          }
-
-          diagC = `HTTP ${ddgRes.status}, ${discoveredUrls.length} URL ditemukan, ${resolvedEntries.length} teresolusi`;
-
-          if (resolvedEntries.length > 0) {
-            const hasFilter = Boolean(keyword?.trim() || tagAccount?.trim());
-            const allResolved = resolvedEntries
-              .map((item) => item.video)
-              .slice(0, MAX_VIDEO_RESULTS);
-            const matchedResolved = hasFilter
-              ? resolvedEntries
-                  .filter((item) =>
-                    matchesVideoFilters(item.searchableText, keyword, tagAccount)
-                  )
-                  .map((item) => item.video)
-                  .slice(0, MAX_VIDEO_RESULTS)
-              : allResolved;
-
-            return {
-              videos: matchedResolved,
-              unfilteredVideos: matchedResolved.length === 0 ? allResolved : undefined,
-              note:
-                matchedResolved.length === 0
-                  ? `Berhasil membaca ${allResolved.length} video dari akun @${cleanHandle}, namun tidak ada yang cocok dengan filter hashtag/tag akun.`
-                  : undefined,
-            };
-          }
-        } else {
-          diagC = `HTTP ${ddgRes.status}, 0 URL video terindeks`;
+          return {
+            videos,
+            unfilteredVideos,
+            note:
+              videos.length === 0
+                ? `Berhasil membaca ${dlRes.result.length} video dari akun @${cleanHandle}, namun tidak ada yang cocok dengan filter hashtag/tag akun.`
+                : undefined,
+          };
         }
-      } else {
-        diagC = `HTTP ${ddgRes.status}`;
       }
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'gangguan jaringan';
-      diagC = `error (${msg.slice(0, 60)})`;
+    } catch {
+      // Lanjut ke HTML profil TikTok
     }
 
-    // Cadangan terakhir: coba HTML profil TikTok langsung; bila tetap kosong, kembalikan diagnostik spesifik A/B/C
-    let diagHtml = '';
+    // 5. Fallback HTML profil TikTok langsung
     try {
       const baseProfileUrl = buildProfileUrl('TikTok', username);
-      const { ok, status, text } = await safeFetchText(
+      const { ok, text } = await safeFetchText(
         `${baseProfileUrl}?lang=id-ID&t=${Date.now()}`
       );
       if (ok && text) {
@@ -801,33 +809,142 @@ export async function searchAccountVideos(
             username,
             keyword,
             tagAccount
-          ).slice(0, MAX_VIDEO_RESULTS);
+          ).slice(0, limitKuota);
           return {
             videos: htmlFiltered,
             unfilteredVideos:
-              htmlFiltered.length === 0 ? htmlAll.slice(0, MAX_VIDEO_RESULTS) : undefined,
+              htmlFiltered.length === 0 ? htmlAll.slice(0, limitKuota) : undefined,
             note:
               htmlFiltered.length === 0
                 ? `Berhasil membaca ${htmlAll.length} video dari akun @${cleanHandle}, namun tidak ada yang cocok dengan filter hashtag/tag akun.`
                 : undefined,
           };
         }
-        diagHtml = `HTML profil HTTP ${status} (0 video terbaca)`;
-      } else {
-        diagHtml = `HTML profil HTTP ${status}`;
       }
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'dibatasi';
-      diagHtml = `HTML profil error (${msg.slice(0, 50)})`;
+    } catch {
+      // Kembalikan sinyal needsManualLinks bersih tanpa error 403/500
     }
 
     return {
       videos: [],
-      note: `Gagal menarik video @${cleanHandle} otomatis. Diagnostik — Sumber A (TikWM POST Posts): ${diagA} | Sumber B (TikWM POST Search): ${diagB} | Sumber C (Web Index): ${diagC} | ${diagHtml}. Gunakan kolom "Tambah via Link Video" di bawah (mendukung tempel teks/page source).`,
+      needsManualLinks: true,
+      message:
+        apifyNote ||
+        'TikTok membatasi penarikan daftar profil otomatis dari IP server. Gunakan fitur Tambah via Link Video di bawah.',
     };
   }
 
-  // Instagram & Facebook public scraper
+  // Instagram: Official Apify (apify~instagram-scraper) first, then HTML fallback
+  if (platform === 'Instagram') {
+    const cleanHandle = username.trim().replace(/^@+/, '');
+    const apifyToken = process.env.APIFY_API_TOKEN?.trim();
+    const rawIgActorId = process.env.APIFY_IG_ACTOR_ID?.trim() || 'apify~instagram-scraper';
+    let igApifyNote: string | undefined;
+
+    if (apifyToken) {
+      const normalizedIgActorId = rawIgActorId.replace(/\//g, '~');
+      if (/^[a-zA-Z0-9._~-]+$/.test(normalizedIgActorId)) {
+        try {
+          const apifyUrl = `https://api.apify.com/v2/acts/${encodeURIComponent(
+            normalizedIgActorId
+          )}/run-sync-get-dataset-items?limit=${limitKuota}`;
+
+          const apifyRes = await fetch(apifyUrl, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Accept: 'application/json',
+              Authorization: `Bearer ${apifyToken}`,
+            },
+            body: JSON.stringify({
+              directUrls: [`https://www.instagram.com/${cleanHandle}/`],
+              resultsType: 'posts',
+              resultsLimit: limitKuota,
+            }),
+            signal: AbortSignal.timeout(45000),
+          });
+
+          if (apifyRes.ok) {
+            const items = (await apifyRes.json()) as ApifyInstagramDatasetItem[];
+            if (Array.isArray(items) && items.length > 0) {
+              const videos = mapApifyInstagramItemsToVideos(
+                items,
+                cleanHandle,
+                keyword,
+                tagAccount,
+                limitKuota
+              );
+              const unfilteredVideos =
+                videos.length === 0
+                  ? mapApifyInstagramItemsToVideos(
+                      items,
+                      cleanHandle,
+                      undefined,
+                      undefined,
+                      limitKuota
+                    )
+                  : undefined;
+
+              return {
+                videos,
+                unfilteredVideos,
+                note:
+                  videos.length === 0
+                    ? `Berhasil membaca ${items.length} postingan Instagram @${cleanHandle}, namun tidak ada yang cocok dengan filter hashtag/tag akun.`
+                    : undefined,
+              };
+            }
+          } else {
+            igApifyNote =
+              'Layanan penarikan profil Instagram otomatis sedang mencapai batas atau tidak merespons. Gunakan fitur "Tambah via Link Video" di bawah.';
+          }
+        } catch {
+          igApifyNote =
+            'Koneksi penarikan profil Instagram otomatis melewati batas waktu. Gunakan fitur "Tambah via Link Video" di bawah.';
+        }
+      }
+    }
+
+    try {
+      const profileUrl = buildProfileUrl('Instagram', username);
+      const { ok, text } = await safeFetchText(profileUrl);
+      if (ok && text) {
+        const allHtmlVideos = extractInstagramVideosFromHtml(text, username).slice(
+          0,
+          limitKuota
+        );
+        if (allHtmlVideos.length > 0) {
+          const filteredVideos = extractInstagramVideosFromHtml(
+            text,
+            username,
+            keyword,
+            tagAccount
+          ).slice(0, limitKuota);
+          return {
+            videos: filteredVideos,
+            unfilteredVideos: filteredVideos.length === 0 ? allHtmlVideos : undefined,
+            note:
+              filteredVideos.length === 0
+                ? `Berhasil membaca ${allHtmlVideos.length} postingan Instagram, namun tidak ada yang cocok dengan filter hashtag/tag akun.`
+                : undefined,
+          };
+        }
+      }
+    } catch {
+      // Fall through to clean guidance note
+    }
+
+    return {
+      videos: [],
+      note:
+        igApifyNote ||
+        (!apifyToken
+          ? 'Penarikan profil Instagram otomatis belum dikonfigurasi. Gunakan fitur "Tambah via Link Video" di bawah.'
+          : 'Halaman profil Instagram membatasi akses otomatis. Gunakan kolom "Tambah via Link Video" di bawah untuk menarik data video.'),
+    };
+  }
+
+  // Facebook public scraper
   try {
     const profileUrl = buildProfileUrl(platform, username);
     const { ok, text } = await safeFetchText(profileUrl);
@@ -839,14 +956,10 @@ export async function searchAccountVideos(
       };
     }
 
-    let videos: VideoItem[] = [];
-    if (platform === 'Instagram') {
-      videos = extractInstagramVideosFromHtml(text, username, keyword, tagAccount);
-    } else if (platform === 'Facebook') {
-      videos = extractFacebookVideosFromHtml(text, username, keyword, tagAccount);
-    }
-
-    videos = videos.slice(0, MAX_VIDEO_RESULTS);
+    const videos = extractFacebookVideosFromHtml(text, username, keyword, tagAccount).slice(
+      0,
+      limitKuota
+    );
 
     const filterNote = [keyword, tagAccount].filter(Boolean).join(' & ');
     return {
@@ -1286,14 +1399,17 @@ export async function fetchSingleVideoByUrl(
 export async function fetchBulkVideosByUrls(
   rawUrls: string[],
   keyword?: string,
-  tagAccount?: string
+  tagAccount?: string,
+  maxResults: number = MAX_VIDEO_RESULTS
 ): Promise<{
   videos: VideoItem[];
+  fetchedCount: number;
   invalidCount: number;
   filteredOutCount: number;
   note?: string;
 }> {
-  const limitedUrls = rawUrls.slice(0, MAX_VIDEO_RESULTS);
+  const cap = Math.max(1, Math.min(MAX_VIDEO_RESULTS, maxResults));
+  const limitedUrls = rawUrls.slice(0, cap);
   const results: Array<{ video: VideoItem; searchableText: string }> = [];
   let invalidCount = 0;
 
@@ -1344,7 +1460,8 @@ export async function fetchBulkVideosByUrls(
   }
 
   return {
-    videos: matchedVideos.slice(0, MAX_VIDEO_RESULTS),
+    videos: matchedVideos.slice(0, cap),
+    fetchedCount: seenIds.size,
     invalidCount,
     filteredOutCount,
     note: notes.length > 0 ? notes.join(' ') : undefined,

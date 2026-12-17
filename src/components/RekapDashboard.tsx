@@ -5,6 +5,8 @@ import {
   AccountRecord,
   EnvStatus,
   ExportVideoPayload,
+  MAX_VIDEO_RESULTS,
+  QuotaStatus,
   VideoItem,
   VideoStatus,
   applyVideoLockState,
@@ -12,7 +14,7 @@ import {
 } from '@/lib/rekap-utils';
 import { Sidebar, SidebarTab } from './Sidebar';
 import { AccountManager } from './AccountManager';
-import { VideoSearchPanel } from './VideoSearchPanel';
+import { SearchResultMeta, VideoSearchPanel } from './VideoSearchPanel';
 import { VideoResultsTable } from './VideoResultsTable';
 import { LandingPage } from './LandingPage';
 import { AuthModal, AuthUser } from './AuthModal';
@@ -59,9 +61,14 @@ export function RekapDashboard({ initialEnvStatus }: RekapDashboardProps) {
   const [activeTab, setActiveTab] = useState<SidebarTab>('koneksi');
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
   const [checkingStatus, setCheckingStatus] = useState(false);
+  const [quotaStatus, setQuotaStatus] = useState<QuotaStatus | null>(null);
 
   const [videos, setVideos] = useState<VideoItem[]>([]);
   const [fallbackAllVideos, setFallbackAllVideos] = useState<VideoItem[]>([]);
+  const [manualTikTokHelper, setManualTikTokHelper] = useState<{
+    username: string;
+    message?: string;
+  } | null>(null);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [searching, setSearching] = useState(false);
   const [exportingType, setExportingType] = useState<'xlsx' | 'pdf' | null>(null);
@@ -111,6 +118,20 @@ export function RekapDashboard({ initialEnvStatus }: RekapDashboardProps) {
       // ignore storage errors
     }
   }
+
+  const refreshQuotaStatus = useCallback(async () => {
+    try {
+      const res = await fetch('/api/quota/status', { cache: 'no-store' });
+      if (res.ok) {
+        const data = (await res.json()) as QuotaStatus;
+        if (typeof data.limit === 'number' && typeof data.videosUsed === 'number') {
+          setQuotaStatus(data);
+        }
+      }
+    } catch {
+      // Keep previous quota state if offline
+    }
+  }, []);
 
   const refreshEnvStatus = useCallback(async () => {
     setCheckingStatus(true);
@@ -170,10 +191,18 @@ export function RekapDashboard({ initialEnvStatus }: RekapDashboardProps) {
       }
 
       try {
-        const [authRes, statusRes] = await Promise.all([
+        const [authRes, statusRes, quotaRes] = await Promise.all([
           fetch('/api/auth', { cache: 'no-store' }),
           fetch('/api/status', { cache: 'no-store' }),
+          fetch('/api/quota/status', { cache: 'no-store' }),
         ]);
+
+        if (quotaRes.ok && active) {
+          const qData = (await quotaRes.json()) as QuotaStatus;
+          if (typeof qData.limit === 'number') {
+            setQuotaStatus(qData);
+          }
+        }
 
         if (statusRes.ok && active) {
           const statusData = (await statusRes.json()) as EnvStatus;
@@ -253,7 +282,7 @@ export function RekapDashboard({ initialEnvStatus }: RekapDashboardProps) {
     }
     setGuestReported([]);
 
-    await loadAccountsForSession(user);
+    await Promise.all([loadAccountsForSession(user), refreshQuotaStatus()]);
 
     if (syncedCount > 0) {
       setStatusMessage({
@@ -288,11 +317,13 @@ export function RekapDashboard({ initialEnvStatus }: RekapDashboardProps) {
     setCurrentUser(null);
     setVideos([]);
     setFallbackAllVideos([]);
+    setManualTikTokHelper(null);
     setSelectedIds(new Set());
     setStatusMessage(null);
     setActiveTab('koneksi');
     setConnectedAccounts(readLocalConnected());
     setGuestReported(readGuestReported());
+    void refreshQuotaStatus();
     setViewMode('landing');
   }
 
@@ -310,12 +341,14 @@ export function RekapDashboard({ initialEnvStatus }: RekapDashboardProps) {
   function handleSearchStart() {
     setSearching(true);
     setFallbackAllVideos([]);
+    setManualTikTokHelper(null);
     setStatusMessage(null);
   }
 
   function handleSearchError(message: string) {
     setSearching(false);
     setFallbackAllVideos([]);
+    setManualTikTokHelper(null);
     setStatusMessage({ type: 'error', text: message });
   }
 
@@ -323,17 +356,34 @@ export function RekapDashboard({ initialEnvStatus }: RekapDashboardProps) {
     incoming: VideoItem[],
     mode: 'replace' | 'append',
     note?: string,
-    unfilteredVideos?: VideoItem[]
+    unfilteredVideos?: VideoItem[],
+    meta?: SearchResultMeta
   ) {
     setSearching(false);
+    if (meta?.quota) {
+      setQuotaStatus(meta.quota);
+    }
     if (mode === 'replace') {
       setVideos(incoming);
       setSelectedIds(new Set());
       setFallbackAllVideos(
         incoming.length === 0 && Array.isArray(unfilteredVideos) ? unfilteredVideos : []
       );
+      if (meta?.needsManualLinks) {
+        const cleanHandle = (meta.username ?? '').trim().replace(/^@+/, '') || 'tiktok';
+        setManualTikTokHelper({
+          username: cleanHandle,
+          message: meta.message,
+        });
+        setStatusMessage(null);
+        return;
+      }
+      setManualTikTokHelper(null);
     } else {
       setFallbackAllVideos([]);
+      if (incoming.length > 0) {
+        setManualTikTokHelper(null);
+      }
       setVideos((prev) => {
         const existingMap = new Map(prev.map((v) => [v.video_id, v]));
         const existingUrls = new Set(prev.map((v) => normalizeVideoUrlKey(v.url)));
@@ -350,12 +400,8 @@ export function RekapDashboard({ initialEnvStatus }: RekapDashboardProps) {
     }
 
     if (note) {
-      const isDiagnosticFailure =
-        incoming.length === 0 &&
-        (!unfilteredVideos || unfilteredVideos.length === 0) &&
-        (note.startsWith('Gagal') || note.includes('Diagnostik'));
       setStatusMessage({
-        type: isDiagnosticFailure ? 'error' : 'info',
+        type: 'info',
         text: note,
       });
     } else if (incoming.length === 0 && mode === 'replace') {
@@ -665,6 +711,7 @@ export function RekapDashboard({ initialEnvStatus }: RekapDashboardProps) {
       setGuestReported([]);
       setVideos((prev) => prev.map((v) => ({ ...v, isLocked: false })));
       setResetConfirmOpen(false);
+      void refreshQuotaStatus();
       setStatusMessage({
         type: 'success',
         text:
@@ -806,6 +853,17 @@ export function RekapDashboard({ initialEnvStatus }: RekapDashboardProps) {
                     connectedAccounts={connectedAccounts}
                     guestLockedIds={currentUser ? [] : guestLockedIds}
                     searching={searching}
+                    quotaStatus={
+                      quotaStatus ?? {
+                        date: '',
+                        platform: null,
+                        videosUsed: 0,
+                        limit: MAX_VIDEO_RESULTS,
+                        remaining: MAX_VIDEO_RESULTS,
+                        resetTimeLabel: '00:00 WITA',
+                      }
+                    }
+                    onQuotaUpdate={setQuotaStatus}
                     onSearchStart={handleSearchStart}
                     onSearchError={handleSearchError}
                     onSearchResults={handleSearchResults}
@@ -820,6 +878,7 @@ export function RekapDashboard({ initialEnvStatus }: RekapDashboardProps) {
                     resetting={resettingData}
                     statusMessage={statusMessage}
                     fallbackAllVideos={fallbackAllVideos}
+                    manualTikTokHelper={manualTikTokHelper}
                     onShowAllFallbackVideos={handleShowAllFallbackVideos}
                     onToggleSelect={handleToggleSelect}
                     onToggleSelectAll={handleToggleSelectAll}

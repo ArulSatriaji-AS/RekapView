@@ -4,19 +4,30 @@ import { useState, FormEvent, SyntheticEvent } from 'react';
 import {
   AccountRecord,
   MAX_VIDEO_RESULTS,
+  QuotaStatus,
   VideoItem,
   parseBulkVideoUrls,
 } from '@/lib/rekap-utils';
+
+export interface SearchResultMeta {
+  needsManualLinks?: boolean;
+  message?: string;
+  username?: string;
+  quota?: QuotaStatus;
+}
 
 interface VideoSearchPanelProps {
   connectedAccounts: AccountRecord[];
   guestLockedIds?: string[];
   searching: boolean;
+  quotaStatus?: QuotaStatus | null;
+  onQuotaUpdate?: (quota: QuotaStatus) => void;
   onSearchResults: (
     videos: VideoItem[],
     mode: 'replace' | 'append',
     note?: string,
-    unfilteredVideos?: VideoItem[]
+    unfilteredVideos?: VideoItem[],
+    meta?: SearchResultMeta
   ) => void;
   onSearchStart: () => void;
   onSearchError: (message: string) => void;
@@ -26,6 +37,8 @@ export function VideoSearchPanel({
   connectedAccounts,
   guestLockedIds = [],
   searching,
+  quotaStatus,
+  onQuotaUpdate,
   onSearchResults,
   onSearchStart,
   onSearchError,
@@ -36,17 +49,45 @@ export function VideoSearchPanel({
   const [directUrl, setDirectUrl] = useState('');
   const [addingDirect, setAddingDirect] = useState(false);
 
+  const lockedPlatform = quotaStatus?.platform ?? null;
+  const videosUsed = quotaStatus?.videosUsed ?? 0;
+  const dailyLimit = quotaStatus?.limit ?? MAX_VIDEO_RESULTS;
+  const remainingQuota = quotaStatus?.remaining ?? dailyLimit;
+  const isQuotaExhausted = remainingQuota <= 0;
+  const isQuotaActive = Boolean(lockedPlatform) || videosUsed > 0;
+  const progressPercent = Math.min(
+    100,
+    Math.max(0, Math.round((videosUsed / Math.max(1, dailyLimit)) * 100))
+  );
+
+  const enabledAccounts = lockedPlatform
+    ? connectedAccounts.filter((a) => a.platform === lockedPlatform)
+    : connectedAccounts;
+
   const effectiveAccountId =
-    selectedAccountId && connectedAccounts.some((a) => String(a.id) === selectedAccountId)
+    selectedAccountId && enabledAccounts.some((a) => String(a.id) === selectedAccountId)
       ? selectedAccountId
-      : connectedAccounts[0]
-      ? String(connectedAccounts[0].id)
+      : enabledAccounts[0]
+      ? String(enabledAccounts[0].id)
       : '';
 
   async function handleAccountSearch(e?: FormEvent | SyntheticEvent) {
     e?.preventDefault();
+    if (isQuotaExhausted) {
+      onSearchError(
+        `Batas ${dailyLimit} video hari ini tercapai. Kuota akan direset pukul ${
+          quotaStatus?.resetTimeLabel ?? '00:00 WITA'
+        }.`
+      );
+      return;
+    }
+
     if (!effectiveAccountId) {
-      onSearchError('Hubungkan minimal satu akun terlebih dahulu untuk mencari video.');
+      onSearchError(
+        lockedPlatform
+          ? `Kuota hari ini terkunci untuk platform ${lockedPlatform}. Hubungkan akun ${lockedPlatform} atau tunggu reset pukul 00:00 WITA.`
+          : 'Hubungkan minimal satu akun terlebih dahulu untuk mencari video.'
+      );
       return;
     }
 
@@ -78,8 +119,15 @@ export function VideoSearchPanel({
         videos?: VideoItem[];
         unfilteredVideos?: VideoItem[];
         note?: string;
+        needsManualLinks?: boolean;
+        message?: string;
         error?: string;
+        quota?: QuotaStatus;
       };
+
+      if (serverData.quota && onQuotaUpdate) {
+        onQuotaUpdate(serverData.quota);
+      }
 
       if (!res.ok || serverData.error) {
         onSearchError(serverData.error || `Gagal mencari video (HTTP ${res.status}).`);
@@ -93,7 +141,15 @@ export function VideoSearchPanel({
         serverVideos,
         'replace',
         serverData.note,
-        serverUnfiltered.length > 0 ? serverUnfiltered : undefined
+        serverUnfiltered.length > 0 ? serverUnfiltered : undefined,
+        serverData.needsManualLinks || serverData.quota
+          ? {
+              needsManualLinks: serverData.needsManualLinks,
+              message: serverData.message,
+              username: selectedAccount?.username,
+              quota: serverData.quota,
+            }
+          : undefined
       );
     } catch {
       onSearchError('Gagal menghubungi server saat mencari video.');
@@ -102,6 +158,15 @@ export function VideoSearchPanel({
 
   async function handleDirectUrlSubmit(e?: FormEvent | SyntheticEvent) {
     e?.preventDefault();
+    if (isQuotaExhausted) {
+      onSearchError(
+        `Batas ${dailyLimit} video hari ini tercapai. Kuota akan direset pukul ${
+          quotaStatus?.resetTimeLabel ?? '00:00 WITA'
+        }.`
+      );
+      return;
+    }
+
     const rawText = directUrl.trim();
     if (!rawText) {
       onSearchError(
@@ -137,7 +202,12 @@ export function VideoSearchPanel({
         videos?: VideoItem[];
         note?: string;
         error?: string;
+        quota?: QuotaStatus;
       };
+
+      if (data.quota && onQuotaUpdate) {
+        onQuotaUpdate(data.quota);
+      }
 
       if (!res.ok || data.error) {
         onSearchError(data.error || 'Gagal mengambil data dari link video.');
@@ -145,7 +215,9 @@ export function VideoSearchPanel({
       }
 
       setDirectUrl('');
-      onSearchResults(data.videos ?? [], 'append', data.note);
+      onSearchResults(data.videos ?? [], 'append', data.note, undefined, {
+        quota: data.quota,
+      });
     } catch {
       onSearchError('Terjadi gangguan saat membaca link video.');
     } finally {
@@ -154,7 +226,48 @@ export function VideoSearchPanel({
   }
 
   return (
-    <section id="pencarian" className="scroll-mt-24">
+    <section id="pencarian" className="scroll-mt-24 space-y-5">
+      {/* Indikator Kuota Harian (1 Hari, 1 Platform, Maks 50 Video) */}
+      <div
+        data-testid="daily-quota-banner"
+        className="neu-extruded-sm rounded-2xl px-5 py-4 space-y-2.5"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <p className="text-xs sm:text-sm font-semibold text-[#0B162C]">
+            {isQuotaActive
+              ? `Kuota Hari Ini: ${lockedPlatform ?? 'Aktif'} · ${videosUsed} / ${dailyLimit} video · Reset pukul ${
+                  quotaStatus?.resetTimeLabel ?? '00:00 WITA'
+                }`
+              : `Kuota Hari Ini: Belum digunakan · Pilih 1 platform (Maks. ${dailyLimit} video/hari)`}
+          </p>
+          {isQuotaActive && (
+            <span
+              className={`text-xs font-bold ${
+                isQuotaExhausted ? 'text-[#B91C1C]' : 'text-[#1F54DE]'
+              }`}
+            >
+              Sisa {remainingQuota} video
+            </span>
+          )}
+        </div>
+
+        {isQuotaActive && (
+          <div
+            role="progressbar"
+            aria-label="Penggunaan kuota video harian"
+            aria-valuenow={videosUsed}
+            aria-valuemin={0}
+            aria-valuemax={dailyLimit}
+            className="neu-inset h-2.5 w-full rounded-full overflow-hidden p-0.5"
+          >
+            <div
+              className="h-full rounded-full bg-[#1F54DE] transition-all duration-300"
+              style={{ width: `${progressPercent}%` }}
+            />
+          </div>
+        )}
+      </div>
+
       <div className="neu-extruded rounded-2xl p-6 md:p-8">
         <h2 className="text-xl font-bold text-[#0B162C]">
           Pencarian &amp; Filter Video
@@ -176,24 +289,34 @@ export function VideoSearchPanel({
               id="search-account"
               value={effectiveAccountId}
               onChange={(e) => setSelectedAccountId(e.target.value)}
-              disabled={connectedAccounts.length === 0}
+              disabled={connectedAccounts.length === 0 || enabledAccounts.length === 0}
               className="neu-inset w-full h-11 px-3.5 rounded-xl text-sm font-medium text-[#0B162C] disabled:opacity-60 focus:outline-2 focus:outline-[#1F54DE]"
             >
               {connectedAccounts.length === 0 ? (
                 <option value="">Belum ada akun terhubung</option>
+              ) : enabledAccounts.length === 0 && lockedPlatform ? (
+                <option value="">
+                  Terkunci ke {lockedPlatform} hari ini (belum ada akun {lockedPlatform} terhubung)
+                </option>
               ) : (
-                connectedAccounts.map((acc) => (
-                  <option key={acc.id} value={acc.id}>
-                    {acc.platform} · {acc.username}
-                  </option>
-                ))
+                connectedAccounts.map((acc) => {
+                  const isLockedMatch = Boolean(lockedPlatform && acc.platform === lockedPlatform);
+                  const isOtherDisabled = Boolean(lockedPlatform && acc.platform !== lockedPlatform);
+                  return (
+                    <option key={acc.id} value={acc.id} disabled={isOtherDisabled}>
+                      {acc.platform} · {acc.username}
+                      {isLockedMatch ? ' (Terkunci hari ini)' : ''}
+                      {isOtherDisabled ? ` (Terkunci ke ${lockedPlatform})` : ''}
+                    </option>
+                  );
+                })
               )}
             </select>
           </div>
 
           {/* Baris 2: 2 Kolom Sejajar (Hashtag & Tag Akun) + Tombol Cari Video */}
           <div className="grid grid-cols-1 md:grid-cols-12 gap-4 items-end">
-            <div className="md:col-span-5">
+            <div className={isQuotaExhausted ? 'md:col-span-4' : 'md:col-span-5'}>
               <label
                 htmlFor="search-keyword"
                 className="block text-xs font-semibold text-[#0B162C] mb-2"
@@ -210,7 +333,7 @@ export function VideoSearchPanel({
               />
             </div>
 
-            <div className="md:col-span-5">
+            <div className={isQuotaExhausted ? 'md:col-span-4' : 'md:col-span-5'}>
               <label
                 htmlFor="search-tag-account"
                 className="block text-xs font-semibold text-[#0B162C] mb-2"
@@ -227,14 +350,25 @@ export function VideoSearchPanel({
               />
             </div>
 
-            <div className="md:col-span-2">
+            <div className={isQuotaExhausted ? 'md:col-span-4' : 'md:col-span-2'}>
               <button
                 type="button"
                 onClick={handleAccountSearch}
-                disabled={searching || connectedAccounts.length === 0}
-                className="neu-btn-primary w-full h-11 px-5 rounded-xl text-sm font-semibold whitespace-nowrap disabled:opacity-55 cursor-pointer"
+                disabled={
+                  searching ||
+                  isQuotaExhausted ||
+                  connectedAccounts.length === 0 ||
+                  !effectiveAccountId
+                }
+                className={`neu-btn-primary w-full min-h-11 py-2.5 px-4 rounded-xl text-sm font-semibold text-center leading-snug disabled:opacity-55 cursor-pointer disabled:cursor-not-allowed ${
+                  isQuotaExhausted ? '' : 'whitespace-nowrap'
+                }`}
               >
-                {searching ? 'Mencari...' : 'Cari Video'}
+                {searching
+                  ? 'Mencari...'
+                  : isQuotaExhausted
+                  ? 'Batas 50 video hari ini tercapai'
+                  : 'Cari Video'}
               </button>
             </div>
           </div>
@@ -266,10 +400,16 @@ export function VideoSearchPanel({
             <button
               type="button"
               onClick={handleDirectUrlSubmit}
-              disabled={addingDirect}
-              className="neu-btn-secondary h-11 px-5 rounded-xl text-sm font-semibold whitespace-nowrap shrink-0 disabled:opacity-55 cursor-pointer"
+              disabled={addingDirect || isQuotaExhausted}
+              className={`neu-btn-secondary min-h-11 py-2.5 px-5 rounded-xl text-sm font-semibold text-center leading-snug shrink-0 disabled:opacity-55 cursor-pointer disabled:cursor-not-allowed ${
+                isQuotaExhausted ? '' : 'whitespace-nowrap'
+              }`}
             >
-              {addingDirect ? 'Menarik Data...' : 'Tambah Video'}
+              {addingDirect
+                ? 'Menarik Data...'
+                : isQuotaExhausted
+                ? 'Batas 50 video hari ini tercapai'
+                : 'Tambah Video'}
             </button>
           </form>
         </div>

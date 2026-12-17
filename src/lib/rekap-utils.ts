@@ -43,6 +43,15 @@ export interface EnvStatus {
   youtubeConfigured: boolean;
 }
 
+export interface QuotaStatus {
+  date: string;
+  platform: Platform | null;
+  videosUsed: number;
+  limit: number;
+  remaining: number;
+  resetTimeLabel: string;
+}
+
 const ALLOWED_SOCIAL_HOST_SUFFIXES = [
   'youtube.com',
   'youtu.be',

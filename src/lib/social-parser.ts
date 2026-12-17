@@ -1269,3 +1269,244 @@ export function extractTikTokVideoUrlsFromDuckDuckGoHtml(
   return urls;
 }
 
+export interface ApifyTikTokDatasetItem {
+  id?: string | number;
+  webVideoUrl?: string;
+  url?: string;
+  text?: string;
+  desc?: string;
+  title?: string;
+  createTime?: number | string;
+  createTimeISO?: string;
+  playCount?: number | string;
+  views?: number | string;
+  authorMeta?: { name?: string; uniqueId?: string };
+  author?: { uniqueId?: string; name?: string };
+  stats?: { playCount?: number | string };
+  videoMeta?: { playCount?: number | string };
+  hashtags?: Array<{ name?: string } | string>;
+  mentions?: string[];
+}
+
+export function mapApifyTikTokItemsToVideos(
+  items: ApifyTikTokDatasetItem[],
+  username: string,
+  keyword?: string,
+  tagAccount?: string,
+  maxResults: number = MAX_VIDEO_RESULTS
+): VideoItem[] {
+  if (!Array.isArray(items) || items.length === 0) return [];
+
+  const cap = Math.max(1, Math.min(MAX_VIDEO_RESULTS, maxResults));
+  const cleanHandle = username.trim().replace(/^@+/, '');
+  const seen = new Set<string>();
+  const results: VideoItem[] = [];
+
+  for (const item of items) {
+    if (results.length >= cap) break;
+    if (!item || typeof item !== 'object') continue;
+
+    const rawUrl = String(item.webVideoUrl ?? item.url ?? '').trim();
+    const rawId = String(item.id ?? '').trim();
+    const videoId = rawId
+      ? rawId.startsWith('tt_')
+        ? rawId
+        : `tt_${rawId}`
+      : rawUrl
+      ? extractVideoIdFromUrl('TikTok', rawUrl)
+      : '';
+
+    if (!videoId || seen.has(videoId)) continue;
+    seen.add(videoId);
+
+    const authorHandle =
+      (item.authorMeta?.name ?? item.authorMeta?.uniqueId ?? item.author?.uniqueId ?? cleanHandle)
+        .trim()
+        .replace(/^@+/, '') || cleanHandle;
+
+    const rawNumericId = videoId.replace(/^tt_/, '');
+    const canonicalUrl =
+      rawUrl && /^https?:\/\//i.test(rawUrl)
+        ? rawUrl
+        : authorHandle && /^\d+$/.test(rawNumericId)
+        ? `https://www.tiktok.com/@${authorHandle}/video/${rawNumericId}`
+        : `https://www.tiktok.com/video/${rawNumericId}`;
+
+    const baseCaption = decodeHtmlEntities(
+      String(item.text ?? item.desc ?? item.title ?? '')
+    ).trim();
+
+    const extraTokens: string[] = [];
+    if (Array.isArray(item.hashtags)) {
+      for (const h of item.hashtags) {
+        const tag = typeof h === 'string' ? h : h?.name ?? '';
+        if (tag.trim()) extraTokens.push(`#${tag.trim().replace(/^#+/, '')}`);
+      }
+    }
+    if (Array.isArray(item.mentions)) {
+      for (const m of item.mentions) {
+        if (typeof m === 'string' && m.trim()) {
+          extraTokens.push(`@${m.trim().replace(/^@+/, '')}`);
+        }
+      }
+    }
+
+    const caption = baseCaption || `Video TikTok @${authorHandle}`;
+    const searchableText = [caption, ...extraTokens].filter(Boolean).join(' ').trim();
+    if (!matchesVideoFilters(searchableText, keyword, tagAccount)) continue;
+
+    const rawPlay =
+      item.playCount ??
+      item.stats?.playCount ??
+      item.videoMeta?.playCount ??
+      item.views ??
+      0;
+    const views =
+      typeof rawPlay === 'number'
+        ? Math.max(0, Math.round(rawPlay))
+        : parseHumanCount(String(rawPlay));
+
+    let date = formatDateYmd(null);
+    if (item.createTimeISO) {
+      date = formatDateYmd(item.createTimeISO);
+    } else if (item.createTime !== undefined && item.createTime !== null) {
+      const ts =
+        typeof item.createTime === 'number'
+          ? item.createTime
+          : parseInt(String(item.createTime), 10);
+      if (Number.isFinite(ts) && ts > 0) {
+        date = formatDateYmd(ts);
+      }
+    }
+
+    results.push(
+      makeVideoItem({
+        video_id: videoId,
+        platform: 'TikTok',
+        date,
+        url: canonicalUrl,
+        caption,
+        views,
+      })
+    );
+  }
+
+  return results;
+}
+
+export interface ApifyInstagramDatasetItem {
+  id?: string | number;
+  shortCode?: string;
+  shortcode?: string;
+  url?: string;
+  caption?: string;
+  alt?: string;
+  timestamp?: string | number;
+  videoPlayCount?: number | string;
+  videoViewCount?: number | string;
+  playCount?: number | string;
+  views?: number | string;
+  likesCount?: number | string;
+  ownerUsername?: string;
+  hashtags?: Array<{ name?: string } | string>;
+  mentions?: string[];
+  taggedUsers?: Array<{ username?: string } | string>;
+}
+
+export function mapApifyInstagramItemsToVideos(
+  items: ApifyInstagramDatasetItem[],
+  username: string,
+  keyword?: string,
+  tagAccount?: string,
+  maxResults: number = MAX_VIDEO_RESULTS
+): VideoItem[] {
+  if (!Array.isArray(items) || items.length === 0) return [];
+
+  const cap = Math.max(1, Math.min(MAX_VIDEO_RESULTS, maxResults));
+  const cleanHandle = username.trim().replace(/^@+/, '');
+  const seen = new Set<string>();
+  const results: VideoItem[] = [];
+
+  for (const item of items) {
+    if (results.length >= cap) break;
+    if (!item || typeof item !== 'object') continue;
+
+    const rawUrl = String(item.url ?? '').trim();
+    const shortCode = String(item.shortCode ?? item.shortcode ?? '').trim();
+    const rawId = String(item.id ?? '').trim();
+
+    let videoId = '';
+    if (shortCode) {
+      videoId = shortCode.startsWith('ig_') ? shortCode : `ig_${shortCode}`;
+    } else if (rawUrl) {
+      videoId = extractVideoIdFromUrl('Instagram', rawUrl);
+    } else if (rawId) {
+      videoId = rawId.startsWith('ig_') ? rawId : `ig_${rawId}`;
+    }
+
+    if (!videoId || seen.has(videoId)) continue;
+    seen.add(videoId);
+
+    const owner = (item.ownerUsername ?? cleanHandle).trim().replace(/^@+/, '') || cleanHandle;
+    const canonicalCode = shortCode || videoId.replace(/^ig_/, '');
+    const canonicalUrl =
+      rawUrl && /^https?:\/\//i.test(rawUrl)
+        ? rawUrl
+        : `https://www.instagram.com/reel/${canonicalCode}/`;
+
+    const baseCaption = decodeHtmlEntities(String(item.caption ?? item.alt ?? '')).trim();
+    const extraTokens: string[] = [];
+
+    if (Array.isArray(item.hashtags)) {
+      for (const h of item.hashtags) {
+        const tag = typeof h === 'string' ? h : h?.name ?? '';
+        if (tag.trim()) extraTokens.push(`#${tag.trim().replace(/^#+/, '')}`);
+      }
+    }
+    if (Array.isArray(item.mentions)) {
+      for (const m of item.mentions) {
+        if (typeof m === 'string' && m.trim()) {
+          extraTokens.push(`@${m.trim().replace(/^@+/, '')}`);
+        }
+      }
+    }
+    if (Array.isArray(item.taggedUsers)) {
+      for (const u of item.taggedUsers) {
+        const tagged = typeof u === 'string' ? u : u?.username ?? '';
+        if (tagged.trim()) extraTokens.push(`@${tagged.trim().replace(/^@+/, '')}`);
+      }
+    }
+
+    const caption = baseCaption || `Post Instagram @${owner}`;
+    const searchableText = [caption, ...extraTokens].filter(Boolean).join(' ').trim();
+    if (!matchesVideoFilters(searchableText, keyword, tagAccount)) continue;
+
+    const rawPlay =
+      item.videoPlayCount ??
+      item.videoViewCount ??
+      item.playCount ??
+      item.views ??
+      0;
+    const views =
+      typeof rawPlay === 'number'
+        ? Math.max(0, Math.round(rawPlay))
+        : parseHumanCount(String(rawPlay));
+
+    const date = formatDateYmd(item.timestamp ?? null);
+
+    results.push(
+      makeVideoItem({
+        video_id: videoId,
+        platform: 'Instagram',
+        date,
+        url: canonicalUrl,
+        caption,
+        views,
+      })
+    );
+  }
+
+  return results;
+}
+
+
