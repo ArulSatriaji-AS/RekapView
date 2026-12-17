@@ -483,6 +483,17 @@ test('mapApifyTikTokItemsToVideos maps Apify TikTok dataset items and applies Ha
 
   const capped = mapApifyTikTokItemsToVideos(apifyItems, '@kreator_tt', undefined, undefined, 1);
   assert.equal(capped.length, 1);
+
+  const hundredItems = Array.from({ length: 110 }, (_, idx) => ({
+    id: `752000111222${String(idx).padStart(3, '0')}`,
+    webVideoUrl: `https://www.tiktok.com/@kreator_tt/video/752000111222${String(idx).padStart(3, '0')}`,
+    text: `Video ${idx + 1}`,
+    createTime: 1765353600,
+    playCount: 500 + idx,
+    authorMeta: { name: 'kreator_tt' },
+  }));
+  const upToHundred = mapApifyTikTokItemsToVideos(hundredItems, '@kreator_tt', undefined, undefined, 100);
+  assert.equal(upToHundred.length, 100);
 });
 
 test('mapApifyInstagramItemsToVideos maps apify/instagram-scraper items, prefers videoPlayCount/videoViewCount, and filters', () => {

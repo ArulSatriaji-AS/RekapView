@@ -3,9 +3,10 @@
 import { useState, FormEvent, SyntheticEvent } from 'react';
 import {
   AccountRecord,
-  MAX_VIDEO_RESULTS,
+  MAX_TIKTOK_VIDEO_RESULTS,
   QuotaStatus,
   VideoItem,
+  getDailyLimit,
   parseBulkVideoUrls,
 } from '@/lib/rekap-utils';
 
@@ -51,14 +52,7 @@ export function VideoSearchPanel({
 
   const lockedPlatform = quotaStatus?.platform ?? null;
   const videosUsed = quotaStatus?.videosUsed ?? 0;
-  const dailyLimit = quotaStatus?.limit ?? MAX_VIDEO_RESULTS;
-  const remainingQuota = quotaStatus?.remaining ?? dailyLimit;
-  const isQuotaExhausted = remainingQuota <= 0;
   const isQuotaActive = Boolean(lockedPlatform) || videosUsed > 0;
-  const progressPercent = Math.min(
-    100,
-    Math.max(0, Math.round((videosUsed / Math.max(1, dailyLimit)) * 100))
-  );
 
   const enabledAccounts = lockedPlatform
     ? connectedAccounts.filter((a) => a.platform === lockedPlatform)
@@ -70,6 +64,24 @@ export function VideoSearchPanel({
       : enabledAccounts[0]
       ? String(enabledAccounts[0].id)
       : '';
+
+  const selectedAccount =
+    connectedAccounts.find((a) => String(a.id) === effectiveAccountId) ?? null;
+
+  const dailyLimit = isQuotaActive
+    ? quotaStatus?.limit ?? getDailyLimit(lockedPlatform)
+    : getDailyLimit(selectedAccount?.platform);
+  const remainingQuota = isQuotaActive
+    ? Math.max(0, quotaStatus?.remaining ?? dailyLimit - videosUsed)
+    : dailyLimit;
+  const isQuotaExhausted = isQuotaActive && remainingQuota <= 0;
+  const bulkLinkLimit = lockedPlatform
+    ? getDailyLimit(lockedPlatform)
+    : getDailyLimit(selectedAccount?.platform);
+  const progressPercent = Math.min(
+    100,
+    Math.max(0, Math.round((videosUsed / Math.max(1, dailyLimit)) * 100))
+  );
 
   async function handleAccountSearch(e?: FormEvent | SyntheticEvent) {
     e?.preventDefault();
@@ -91,9 +103,6 @@ export function VideoSearchPanel({
       return;
     }
 
-    const selectedAccount = connectedAccounts.find(
-      (a) => String(a.id) === effectiveAccountId
-    );
     const trimmedKeyword = keyword.trim();
     const trimmedTagAccount = tagAccount.trim();
 
@@ -175,7 +184,7 @@ export function VideoSearchPanel({
       return;
     }
 
-    const parsedUrls = parseBulkVideoUrls(rawText, MAX_VIDEO_RESULTS);
+    const parsedUrls = parseBulkVideoUrls(rawText, MAX_TIKTOK_VIDEO_RESULTS);
     if (parsedUrls.length === 0) {
       onSearchError(
         'Tidak ditemukan link video yang valid (pastikan diawali http:// atau https://).'
@@ -227,7 +236,7 @@ export function VideoSearchPanel({
 
   return (
     <section id="pencarian" className="scroll-mt-24 space-y-5">
-      {/* Indikator Kuota Harian (1 Hari, 1 Platform, Maks 50 Video) */}
+      {/* Indikator Kuota Harian (1 Hari, 1 Platform, TikTok 100 / Lainnya 50 Video) */}
       <div
         data-testid="daily-quota-banner"
         className="neu-extruded-sm rounded-2xl px-5 py-4 space-y-2.5"
@@ -238,7 +247,7 @@ export function VideoSearchPanel({
               ? `Kuota Hari Ini: ${lockedPlatform ?? 'Aktif'} · ${videosUsed} / ${dailyLimit} video · Reset pukul ${
                   quotaStatus?.resetTimeLabel ?? '00:00 WITA'
                 }`
-              : `Kuota Hari Ini: Belum digunakan · Pilih 1 platform (Maks. ${dailyLimit} video/hari)`}
+              : 'Kuota Hari Ini: Belum digunakan · Pilih 1 platform (TikTok maks. 100 video · YT/IG/FB maks. 50 video/hari)'}
           </p>
           {isQuotaActive && (
             <span
@@ -367,14 +376,14 @@ export function VideoSearchPanel({
                 {searching
                   ? 'Mencari...'
                   : isQuotaExhausted
-                  ? 'Batas 50 video hari ini tercapai'
+                  ? `Batas ${dailyLimit} video hari ini tercapai`
                   : 'Cari Video'}
               </button>
             </div>
           </div>
         </form>
 
-        {/* Direct Multi-Link Video Input (Up to 50 Links) */}
+        {/* Direct Multi-Link Video Input (Dynamic: 100 TikTok, 50 Others) */}
         <div className="mt-6 pt-5 border-t border-[#D1D9E6]/70">
           <form
             onSubmit={handleDirectUrlSubmit}
@@ -385,14 +394,18 @@ export function VideoSearchPanel({
                 htmlFor="direct-video-url"
                 className="block text-xs font-semibold text-[#0B162C] mb-2"
               >
-                Tambah via Link Video (Hingga {MAX_VIDEO_RESULTS} link sekaligus)
+                Tambah via Link Video (Hingga {bulkLinkLimit} link sekaligus)
               </label>
               <textarea
                 id="direct-video-url"
                 rows={2}
                 value={directUrl}
                 onChange={(e) => setDirectUrl(e.target.value)}
-                placeholder="Tempel link video atau teks/page source profil TikTok (hingga 50 link sekaligus)..."
+                placeholder={
+                  bulkLinkLimit === MAX_TIKTOK_VIDEO_RESULTS
+                    ? 'Tempel link video atau teks/page source profil TikTok (hingga 100 link sekaligus)...'
+                    : 'Tempel link video atau teks/page source (hingga 50 link sekaligus)...'
+                }
                 className="neu-inset w-full px-4 py-2.5 rounded-xl text-sm text-[#0B162C] placeholder:text-[#0B162C]/40 focus:outline-2 focus:outline-[#1F54DE] resize-y min-h-[60px]"
               />
             </div>
@@ -408,7 +421,7 @@ export function VideoSearchPanel({
               {addingDirect
                 ? 'Menarik Data...'
                 : isQuotaExhausted
-                ? 'Batas 50 video hari ini tercapai'
+                ? `Batas ${dailyLimit} video hari ini tercapai`
                 : 'Tambah Video'}
             </button>
           </form>

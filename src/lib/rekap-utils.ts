@@ -1,7 +1,15 @@
 export const MAX_VIDEO_RESULTS = 50;
+export const MAX_TIKTOK_VIDEO_RESULTS = 100;
 
 export const PLATFORMS = ['YouTube', 'TikTok', 'Instagram', 'Facebook'] as const;
 export type Platform = (typeof PLATFORMS)[number];
+
+export function getDailyLimit(platform?: string | null): number {
+  if (typeof platform === 'string' && platform.trim().toLowerCase() === 'tiktok') {
+    return MAX_TIKTOK_VIDEO_RESULTS;
+  }
+  return MAX_VIDEO_RESULTS;
+}
 
 export type AccountStatus = 'pending' | 'connected';
 export type VideoStatus = 'Tayang' | 'Selesai';

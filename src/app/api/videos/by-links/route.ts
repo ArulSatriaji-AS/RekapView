@@ -6,7 +6,7 @@ import {
   evaluateQuotaRequest,
   getQuotaStatusForRequest,
 } from '@/lib/quota';
-import { MAX_VIDEO_RESULTS, Platform, parseBulkVideoUrls } from '@/lib/rekap-utils';
+import { MAX_TIKTOK_VIDEO_RESULTS, Platform, parseBulkVideoUrls } from '@/lib/rekap-utils';
 import { applyDuplicateLocks } from '@/lib/reported-locks';
 import { fetchBulkVideosByUrls, fetchSingleVideoByUrl } from '@/lib/social-fetcher';
 import { detectPlatformFromUrl } from '@/lib/social-parser';
@@ -63,11 +63,11 @@ export async function POST(req: NextRequest) {
     const rawBulkList = arrayUrls
       ? arrayUrls
           .filter((u): u is string => typeof u === 'string' && u.trim().length > 0)
-          .slice(0, MAX_VIDEO_RESULTS)
+          .slice(0, MAX_TIKTOK_VIDEO_RESULTS)
       : typeof body.directUrlsText === 'string' && body.directUrlsText.trim().length > 0
-      ? parseBulkVideoUrls(body.directUrlsText, MAX_VIDEO_RESULTS)
+      ? parseBulkVideoUrls(body.directUrlsText, MAX_TIKTOK_VIDEO_RESULTS)
       : typeof body.directUrl === 'string' && body.directUrl.trim().length > 0
-      ? parseBulkVideoUrls(body.directUrl, MAX_VIDEO_RESULTS)
+      ? parseBulkVideoUrls(body.directUrl, MAX_TIKTOK_VIDEO_RESULTS)
       : [];
 
     if (rawBulkList.length === 0) {

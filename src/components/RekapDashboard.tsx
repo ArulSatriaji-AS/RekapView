@@ -5,7 +5,6 @@ import {
   AccountRecord,
   EnvStatus,
   ExportVideoPayload,
-  MAX_VIDEO_RESULTS,
   QuotaStatus,
   VideoItem,
   VideoStatus,
@@ -853,16 +852,7 @@ export function RekapDashboard({ initialEnvStatus }: RekapDashboardProps) {
                     connectedAccounts={connectedAccounts}
                     guestLockedIds={currentUser ? [] : guestLockedIds}
                     searching={searching}
-                    quotaStatus={
-                      quotaStatus ?? {
-                        date: '',
-                        platform: null,
-                        videosUsed: 0,
-                        limit: MAX_VIDEO_RESULTS,
-                        remaining: MAX_VIDEO_RESULTS,
-                        resetTimeLabel: '00:00 WITA',
-                      }
-                    }
+                    quotaStatus={quotaStatus}
                     onQuotaUpdate={setQuotaStatus}
                     onSearchStart={handleSearchStart}
                     onSearchError={handleSearchError}

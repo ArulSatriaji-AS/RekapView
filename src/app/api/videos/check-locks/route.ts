@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getSessionFromRequest, isTrustedMutationRequest } from '@/lib/auth';
-import { MAX_VIDEO_RESULTS, VideoItem, isValidPlatform } from '@/lib/rekap-utils';
+import { MAX_TIKTOK_VIDEO_RESULTS, VideoItem, isValidPlatform } from '@/lib/rekap-utils';
 import { applyDuplicateLocks } from '@/lib/reported-locks';
 
 export const dynamic = 'force-dynamic';
@@ -20,7 +20,7 @@ export async function POST(req: NextRequest) {
     };
 
     const rawVideos = Array.isArray(body.videos)
-      ? body.videos.slice(0, MAX_VIDEO_RESULTS)
+      ? body.videos.slice(0, MAX_TIKTOK_VIDEO_RESULTS)
       : [];
 
     const validVideos: VideoItem[] = rawVideos.filter(

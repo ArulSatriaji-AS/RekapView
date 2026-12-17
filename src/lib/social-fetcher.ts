@@ -1,9 +1,11 @@
 import {
+  MAX_TIKTOK_VIDEO_RESULTS,
   MAX_VIDEO_RESULTS,
   Platform,
   VideoItem,
   buildProfileUrl,
   formatDateYmd,
+  getDailyLimit,
   isAllowedSocialUrl,
   matchesVideoFilters,
 } from './rekap-utils';
@@ -533,7 +535,7 @@ export async function searchAccountVideos(
   username: string,
   keyword?: string,
   tagAccount?: string,
-  maxResults: number = MAX_VIDEO_RESULTS
+  maxResults?: number
 ): Promise<{
   videos: VideoItem[];
   unfilteredVideos?: VideoItem[];
@@ -541,7 +543,8 @@ export async function searchAccountVideos(
   needsManualLinks?: boolean;
   message?: string;
 }> {
-  const limitKuota = Math.max(1, Math.min(MAX_VIDEO_RESULTS, maxResults));
+  const platformCap = getDailyLimit(platform);
+  const limitKuota = Math.max(1, Math.min(platformCap, maxResults ?? platformCap));
   if (platform === 'YouTube') {
     if (process.env.YOUTUBE_API_KEY?.trim()) {
       try {
@@ -687,11 +690,12 @@ export async function searchAccountVideos(
         profileRawPosts,
         cleanHandle,
         keyword,
-        tagAccount
+        tagAccount,
+        limitKuota
       ).slice(0, limitKuota);
       const unfilteredVideos =
         videos.length === 0
-          ? mapTikWmPostsToVideos(profileRawPosts, cleanHandle).slice(0, limitKuota)
+          ? mapTikWmPostsToVideos(profileRawPosts, cleanHandle, undefined, undefined, limitKuota).slice(0, limitKuota)
           : undefined;
 
       return {
@@ -740,11 +744,12 @@ export async function searchAccountVideos(
         authorMatchedPosts,
         cleanHandle,
         keyword,
-        tagAccount
+        tagAccount,
+        limitKuota
       ).slice(0, limitKuota);
       const unfilteredVideos =
         videos.length === 0
-          ? mapTikWmPostsToVideos(authorMatchedPosts, cleanHandle).slice(0, limitKuota)
+          ? mapTikWmPostsToVideos(authorMatchedPosts, cleanHandle, undefined, undefined, limitKuota).slice(0, limitKuota)
           : undefined;
 
       return {
@@ -774,11 +779,12 @@ export async function searchAccountVideos(
             dlRes.result,
             cleanHandle,
             keyword,
-            tagAccount
+            tagAccount,
+            limitKuota
           ).slice(0, limitKuota);
           const unfilteredVideos =
             videos.length === 0
-              ? mapTikTokApiDlPostsToVideos(dlRes.result, cleanHandle).slice(0, limitKuota)
+              ? mapTikTokApiDlPostsToVideos(dlRes.result, cleanHandle, undefined, undefined, limitKuota).slice(0, limitKuota)
               : undefined;
 
           return {
@@ -802,13 +808,14 @@ export async function searchAccountVideos(
         `${baseProfileUrl}?lang=id-ID&t=${Date.now()}`
       );
       if (ok && text) {
-        const htmlAll = extractTikTokVideosFromHtml(text, username);
+        const htmlAll = extractTikTokVideosFromHtml(text, username, undefined, undefined, limitKuota);
         if (htmlAll.length > 0) {
           const htmlFiltered = extractTikTokVideosFromHtml(
             text,
             username,
             keyword,
-            tagAccount
+            tagAccount,
+            limitKuota
           ).slice(0, limitKuota);
           return {
             videos: htmlFiltered,
@@ -1400,7 +1407,7 @@ export async function fetchBulkVideosByUrls(
   rawUrls: string[],
   keyword?: string,
   tagAccount?: string,
-  maxResults: number = MAX_VIDEO_RESULTS
+  maxResults: number = MAX_TIKTOK_VIDEO_RESULTS
 ): Promise<{
   videos: VideoItem[];
   fetchedCount: number;
@@ -1408,7 +1415,7 @@ export async function fetchBulkVideosByUrls(
   filteredOutCount: number;
   note?: string;
 }> {
-  const cap = Math.max(1, Math.min(MAX_VIDEO_RESULTS, maxResults));
+  const cap = Math.max(1, Math.min(MAX_TIKTOK_VIDEO_RESULTS, maxResults));
   const limitedUrls = rawUrls.slice(0, cap);
   const results: Array<{ video: VideoItem; searchableText: string }> = [];
   let invalidCount = 0;

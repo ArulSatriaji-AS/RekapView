@@ -8,8 +8,9 @@ import {
   getQuotaStatusForRequest,
 } from '@/lib/quota';
 import {
-  MAX_VIDEO_RESULTS,
+  MAX_TIKTOK_VIDEO_RESULTS,
   Platform,
+  getDailyLimit,
   isValidPlatform,
   parseBulkVideoUrls,
 } from '@/lib/rekap-utils';
@@ -62,15 +63,15 @@ export async function POST(req: NextRequest) {
     const keyword = (body.keyword ?? '').trim();
     const tagAccount = (body.tagAccount ?? '').trim();
 
-    // Mode 1: Bulk or Single Direct Video Link lookup (up to 50 URLs)
+    // Mode 1: Bulk or Single Direct Video Link lookup (up to 100 URLs for TikTok, 50 for others)
     const rawBulkList = Array.isArray(body.directUrls)
       ? body.directUrls
           .filter((u): u is string => typeof u === 'string' && u.trim().length > 0)
-          .slice(0, MAX_VIDEO_RESULTS)
+          .slice(0, MAX_TIKTOK_VIDEO_RESULTS)
       : typeof body.directUrlsText === 'string' && body.directUrlsText.trim().length > 0
-      ? parseBulkVideoUrls(body.directUrlsText, MAX_VIDEO_RESULTS)
+      ? parseBulkVideoUrls(body.directUrlsText, MAX_TIKTOK_VIDEO_RESULTS)
       : typeof body.directUrl === 'string' && body.directUrl.trim().length > 0
-      ? parseBulkVideoUrls(body.directUrl, MAX_VIDEO_RESULTS)
+      ? parseBulkVideoUrls(body.directUrl, MAX_TIKTOK_VIDEO_RESULTS)
       : [];
 
     if (
@@ -276,12 +277,12 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // Check daily 1-platform + max-50 quota BEFORE invoking Apify / YouTube API
+    // Check daily 1-platform + dynamic platform quota (100 TikTok, 50 YT/IG/FB) BEFORE invoking Apify / YouTube API
     const evaluation = evaluateQuotaRequest({
       currentPlatform: quota.platform,
       videosUsed: quota.videosUsed,
       requestedPlatform: platform,
-      requestedCount: MAX_VIDEO_RESULTS,
+      requestedCount: getDailyLimit(platform),
     });
 
     if (!evaluation.allowed) {

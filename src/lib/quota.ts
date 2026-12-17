@@ -3,13 +3,12 @@ import type { NextRequest, NextResponse } from 'next/server';
 import { getSessionFromRequest } from './auth';
 import { initDb } from './db';
 import {
-  MAX_VIDEO_RESULTS,
   Platform,
   QuotaStatus,
+  getDailyLimit,
   isValidPlatform,
 } from './rekap-utils';
 
-export const DAILY_VIDEO_LIMIT = MAX_VIDEO_RESULTS; // 50 videos / day
 export const GUEST_QUOTA_COOKIE_NAME = 'rv_guest_id';
 export const QUOTA_RESET_TIME_LABEL = '00:00 WITA';
 const GUEST_COOKIE_MAX_AGE_SECONDS = 60 * 60 * 24 * 30; // 30 days
@@ -138,7 +137,8 @@ export function evaluateQuotaRequest(params: {
   requestedCount?: number;
   dailyLimit?: number;
 }): QuotaEvaluation {
-  const limit = params.dailyLimit ?? DAILY_VIDEO_LIMIT;
+  const effectivePlatform = params.requestedPlatform ?? params.currentPlatform;
+  const limit = params.dailyLimit ?? getDailyLimit(effectivePlatform);
   const safeUsed = Number.isFinite(params.videosUsed)
     ? Math.max(0, Math.min(limit, Math.round(params.videosUsed)))
     : 0;
@@ -149,11 +149,16 @@ export function evaluateQuotaRequest(params: {
     params.requestedPlatform &&
     params.currentPlatform !== params.requestedPlatform
   ) {
+    const lockedLimit = getDailyLimit(params.currentPlatform);
+    const lockedRemaining = Math.max(
+      0,
+      lockedLimit - Math.max(0, Math.min(lockedLimit, Math.round(params.videosUsed)))
+    );
     return {
       allowed: false,
       status: 429,
       error: `Kuota hari ini sudah terkunci untuk platform ${params.currentPlatform}. Anda dapat memilih platform lain besok pukul ${QUOTA_RESET_TIME_LABEL}.`,
-      remaining,
+      remaining: lockedRemaining,
       limitToFetch: 0,
     };
   }
@@ -199,7 +204,8 @@ export async function readDailyQuotaStatus(
   for (const row of res.rows) {
     const rec = row as Record<string, unknown>;
     const rowPlatform = isValidPlatform(rec.platform) ? rec.platform : null;
-    const rowUsed = Math.max(0, Math.min(DAILY_VIDEO_LIMIT, Number(rec.videos_used) || 0));
+    const rowCap = getDailyLimit(rowPlatform ?? activePlatform);
+    const rowUsed = Math.max(0, Math.min(rowCap, Number(rec.videos_used) || 0));
 
     if (!activePlatform && rowPlatform) {
       activePlatform = rowPlatform;
@@ -212,12 +218,15 @@ export async function readDailyQuotaStatus(
     }
   }
 
+  const limit = getDailyLimit(activePlatform);
+  const clampedUsed = Math.max(0, Math.min(limit, maxUsed));
+
   return {
     date: usageDate,
     platform: activePlatform,
-    videosUsed: maxUsed,
-    limit: DAILY_VIDEO_LIMIT,
-    remaining: Math.max(0, DAILY_VIDEO_LIMIT - maxUsed),
+    videosUsed: clampedUsed,
+    limit,
+    remaining: Math.max(0, limit - clampedUsed),
     resetTimeLabel: QUOTA_RESET_TIME_LABEL,
   };
 }
@@ -248,7 +257,8 @@ export async function consumeDailyQuota(
     return current;
   }
 
-  const nextTotal = Math.min(DAILY_VIDEO_LIMIT, current.videosUsed + safeAdded);
+  const platformLimit = getDailyLimit(platform);
+  const nextTotal = Math.min(platformLimit, current.videosUsed + safeAdded);
   const nowIso = new Date().toISOString();
   const db = await initDb();
 
@@ -260,7 +270,7 @@ export async function consumeDailyQuota(
               platform = excluded.platform,
               videos_used = MIN(?, MAX(daily_usage.videos_used, excluded.videos_used)),
               updated_at = excluded.updated_at`,
-      args: [userKey, usageDate, platform, nextTotal, nowIso, DAILY_VIDEO_LIMIT],
+      args: [userKey, usageDate, platform, nextTotal, nowIso, platformLimit],
     });
   }
 
@@ -268,8 +278,8 @@ export async function consumeDailyQuota(
     date: usageDate,
     platform,
     videosUsed: nextTotal,
-    limit: DAILY_VIDEO_LIMIT,
-    remaining: Math.max(0, DAILY_VIDEO_LIMIT - nextTotal),
+    limit: platformLimit,
+    remaining: Math.max(0, platformLimit - nextTotal),
     resetTimeLabel: QUOTA_RESET_TIME_LABEL,
   };
 }

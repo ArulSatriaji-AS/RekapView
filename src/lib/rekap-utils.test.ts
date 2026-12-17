@@ -6,6 +6,7 @@ import {
   calculateSelectionSummary,
   formatViews,
   generateVerificationCode,
+  getDailyLimit,
   isAllowedSocialUrl,
   matchesKeywordFilter,
   matchesTagAccountFilter,
@@ -289,3 +290,15 @@ test('matchesVideoFilters handles multi-hashtag OR + Tag Akun AND accurately', (
     false
   );
 });
+
+test('getDailyLimit returns 100 for TikTok and 50 for YouTube, Instagram, Facebook, and fallback', () => {
+  assert.equal(getDailyLimit('TikTok'), 100);
+  assert.equal(getDailyLimit('tiktok'), 100);
+  assert.equal(getDailyLimit('YouTube'), 50);
+  assert.equal(getDailyLimit('Instagram'), 50);
+  assert.equal(getDailyLimit('Facebook'), 50);
+  assert.equal(getDailyLimit(''), 50);
+  assert.equal(getDailyLimit(null), 50);
+  assert.equal(getDailyLimit(undefined), 50);
+});
+

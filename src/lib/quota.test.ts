@@ -1,7 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  DAILY_VIDEO_LIMIT,
   buildQuotaIdentity,
   evaluateQuotaRequest,
   extractClientIp,
@@ -16,48 +15,69 @@ test('getWitaDateString computes Asia/Makassar (UTC+8) calendar date across midn
   assert.equal(getWitaDateString(new Date('2026-12-16T16:00:00.000Z')), '2026-12-17');
 });
 
-test('evaluateQuotaRequest enforces 1 platform per day and max 50 videos per day', () => {
-  const unused = evaluateQuotaRequest({
+test('evaluateQuotaRequest enforces dynamic daily limits (TikTok 100, others 50) and 1 platform per day', () => {
+  const unusedTikTok = evaluateQuotaRequest({
     currentPlatform: null,
     videosUsed: 0,
     requestedPlatform: 'TikTok',
-    requestedCount: 50,
+    requestedCount: 100,
   });
-  assert.equal(unused.allowed, true);
-  assert.equal(unused.remaining, 50);
-  assert.equal(unused.limitToFetch, 50);
+  assert.equal(unusedTikTok.allowed, true);
+  assert.equal(unusedTikTok.remaining, 100);
+  assert.equal(unusedTikTok.limitToFetch, 100);
 
-  const samePlatformPartial = evaluateQuotaRequest({
-    currentPlatform: 'TikTok',
-    videosUsed: 35,
-    requestedPlatform: 'TikTok',
+  const unusedYouTube = evaluateQuotaRequest({
+    currentPlatform: null,
+    videosUsed: 0,
+    requestedPlatform: 'YouTube',
     requestedCount: 50,
   });
-  assert.equal(samePlatformPartial.allowed, true);
-  assert.equal(samePlatformPartial.remaining, 15);
-  assert.equal(samePlatformPartial.limitToFetch, 15);
+  assert.equal(unusedYouTube.allowed, true);
+  assert.equal(unusedYouTube.remaining, 50);
+  assert.equal(unusedYouTube.limitToFetch, 50);
+
+  const tikTokPartial = evaluateQuotaRequest({
+    currentPlatform: 'TikTok',
+    videosUsed: 30,
+    requestedPlatform: 'TikTok',
+    requestedCount: 100,
+  });
+  assert.equal(tikTokPartial.allowed, true);
+  assert.equal(tikTokPartial.remaining, 70);
+  assert.equal(tikTokPartial.limitToFetch, 70);
 
   const otherPlatform = evaluateQuotaRequest({
     currentPlatform: 'TikTok',
-    videosUsed: 12,
+    videosUsed: 30,
     requestedPlatform: 'YouTube',
   });
   assert.equal(otherPlatform.allowed, false);
   assert.equal(otherPlatform.status, 429);
+  assert.equal(otherPlatform.remaining, 70);
   assert.equal(
     otherPlatform.error,
     'Kuota hari ini sudah terkunci untuk platform TikTok. Anda dapat memilih platform lain besok pukul 00:00 WITA.'
   );
 
-  const exhausted = evaluateQuotaRequest({
+  const exhaustedTikTok = evaluateQuotaRequest({
+    currentPlatform: 'TikTok',
+    videosUsed: 100,
+    requestedPlatform: 'TikTok',
+  });
+  assert.equal(exhaustedTikTok.allowed, false);
+  assert.equal(exhaustedTikTok.status, 429);
+  assert.equal(exhaustedTikTok.remaining, 0);
+  assert.match(exhaustedTikTok.error ?? '', /100 video/);
+
+  const exhaustedYouTube = evaluateQuotaRequest({
     currentPlatform: 'YouTube',
-    videosUsed: DAILY_VIDEO_LIMIT,
+    videosUsed: 50,
     requestedPlatform: 'YouTube',
   });
-  assert.equal(exhausted.allowed, false);
-  assert.equal(exhausted.status, 429);
-  assert.equal(exhausted.remaining, 0);
-  assert.match(exhausted.error ?? '', /50 video/);
+  assert.equal(exhaustedYouTube.allowed, false);
+  assert.equal(exhaustedYouTube.status, 429);
+  assert.equal(exhaustedYouTube.remaining, 0);
+  assert.match(exhaustedYouTube.error ?? '', /50 video/);
 });
 
 test('buildQuotaIdentity isolates logged-in users and combines guest cookie with hashed IP', () => {

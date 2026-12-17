@@ -1,4 +1,5 @@
 import {
+  MAX_TIKTOK_VIDEO_RESULTS,
   MAX_VIDEO_RESULTS,
   Platform,
   VideoItem,
@@ -384,8 +385,10 @@ export function extractTikTokVideosFromHtml(
   html: string,
   username: string,
   keyword?: string,
-  tagAccount?: string
+  tagAccount?: string,
+  maxResults: number = MAX_VIDEO_RESULTS
 ): VideoItem[] {
+  const cap = Math.max(1, Math.min(MAX_TIKTOK_VIDEO_RESULTS, maxResults));
   const results: VideoItem[] = [];
   const seen = new Set<string>();
   const cleanHandle = username.replace(/^@+/, '');
@@ -426,7 +429,7 @@ export function extractTikTokVideosFromHtml(
   }
 
   for (const item of rawItems) {
-    if (results.length >= MAX_VIDEO_RESULTS) break;
+    if (results.length >= cap) break;
     const rawId = String(item.id ?? '').trim();
     if (!/^\d{8,25}$/.test(rawId)) continue;
 
@@ -471,7 +474,7 @@ export function extractTikTokVideosFromHtml(
   }
 
   if (results.length > 0) {
-    return results.slice(0, MAX_VIDEO_RESULTS);
+    return results.slice(0, cap);
   }
 
   // 2. Fallback regex scan for partial HTML snippets
@@ -479,7 +482,7 @@ export function extractTikTokVideosFromHtml(
     /"id"\s*:\s*"(\d{10,25})"[\s\S]{0,1200}?"desc"\s*:\s*"((?:[^"\\]|\\.)*)"[\s\S]{0,1200}?"playCount"\s*:\s*"?(\d+)"?/g;
   let match: RegExpExecArray | null;
 
-  while ((match = itemRegex.exec(html)) !== null && results.length < MAX_VIDEO_RESULTS) {
+  while ((match = itemRegex.exec(html)) !== null && results.length < cap) {
     const rawId = match[1];
     const videoId = `tt_${rawId}`;
     if (seen.has(videoId)) continue;
@@ -858,16 +861,18 @@ export function mapTikWmPostsToVideos(
   posts: TikWmVideoRecord[],
   username: string,
   keyword?: string,
-  tagAccount?: string
+  tagAccount?: string,
+  maxResults: number = MAX_VIDEO_RESULTS
 ): VideoItem[] {
   if (!Array.isArray(posts) || posts.length === 0) return [];
 
+  const cap = Math.max(1, Math.min(MAX_TIKTOK_VIDEO_RESULTS, maxResults));
   const cleanHandle = username.trim().replace(/^@+/, '');
   const seen = new Set<string>();
   const results: VideoItem[] = [];
 
   for (const post of posts) {
-    if (results.length >= MAX_VIDEO_RESULTS) break;
+    if (results.length >= cap) break;
     if (!post || typeof post !== 'object') continue;
 
     const rawId = String(post.video_id ?? post.aweme_id ?? post.id ?? '').trim();
@@ -985,16 +990,18 @@ export function mapTikTokApiDlPostsToVideos(
   posts: TikTokApiDlUserPostRecord[],
   username: string,
   keyword?: string,
-  tagAccount?: string
+  tagAccount?: string,
+  maxResults: number = MAX_VIDEO_RESULTS
 ): VideoItem[] {
   if (!Array.isArray(posts) || posts.length === 0) return [];
 
+  const cap = Math.max(1, Math.min(MAX_TIKTOK_VIDEO_RESULTS, maxResults));
   const cleanHandle = username.trim().replace(/^@+/, '');
   const seen = new Set<string>();
   const results: VideoItem[] = [];
 
   for (const post of posts) {
-    if (results.length >= MAX_VIDEO_RESULTS) break;
+    if (results.length >= cap) break;
     if (!post || typeof post !== 'object') continue;
 
     const rawId = String(post.id ?? '').trim();
@@ -1293,11 +1300,11 @@ export function mapApifyTikTokItemsToVideos(
   username: string,
   keyword?: string,
   tagAccount?: string,
-  maxResults: number = MAX_VIDEO_RESULTS
+  maxResults: number = MAX_TIKTOK_VIDEO_RESULTS
 ): VideoItem[] {
   if (!Array.isArray(items) || items.length === 0) return [];
 
-  const cap = Math.max(1, Math.min(MAX_VIDEO_RESULTS, maxResults));
+  const cap = Math.max(1, Math.min(MAX_TIKTOK_VIDEO_RESULTS, maxResults));
   const cleanHandle = username.trim().replace(/^@+/, '');
   const seen = new Set<string>();
   const results: VideoItem[] = [];
