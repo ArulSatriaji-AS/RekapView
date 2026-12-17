@@ -4,6 +4,9 @@ import { useEffect, useState } from 'react';
 import { AccountRecord, ExportVideoPayload } from '@/lib/rekap-utils';
 import { RekapLogo } from './RekapLogo';
 
+const CONNECTED_STORAGE_KEY = 'rekapview_connected_accounts';
+const GUEST_REPORTED_KEY = 'rekapview_guest_reported_videos';
+
 export interface AuthUser {
   id: number;
   username: string;
@@ -15,7 +18,51 @@ interface AuthModalProps {
   guestAccounts: AccountRecord[];
   guestReported: ExportVideoPayload[];
   onClose: () => void;
-  onSuccess: (user: AuthUser, syncedCount: number) => void;
+  onSuccess: (user: AuthUser, syncedCount: number, syncedAccounts: AccountRecord[]) => void;
+}
+
+function collectGuestAccounts(propAccounts: AccountRecord[]): AccountRecord[] {
+  const combined: AccountRecord[] = [...propAccounts];
+  try {
+    const raw = window.localStorage.getItem(CONNECTED_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as unknown;
+      if (Array.isArray(parsed)) {
+        combined.push(...(parsed as AccountRecord[]));
+      }
+    }
+  } catch {
+    // ignore storage read errors
+  }
+
+  const map = new Map<string, AccountRecord>();
+  for (const acc of combined) {
+    if (!acc || acc.status !== 'connected' || !acc.platform || !acc.username) continue;
+    map.set(`${acc.platform}:${acc.username.toLowerCase()}`, acc);
+  }
+  return Array.from(map.values());
+}
+
+function collectGuestReported(propReported: ExportVideoPayload[]): ExportVideoPayload[] {
+  const combined: ExportVideoPayload[] = [...propReported];
+  try {
+    const raw = window.localStorage.getItem(GUEST_REPORTED_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as unknown;
+      if (Array.isArray(parsed)) {
+        combined.push(...(parsed as ExportVideoPayload[]));
+      }
+    }
+  } catch {
+    // ignore storage read errors
+  }
+
+  const map = new Map<string, ExportVideoPayload>();
+  for (const item of combined) {
+    if (!item || typeof item.video_id !== 'string' || !item.video_id.trim()) continue;
+    map.set(item.video_id.trim(), item);
+  }
+  return Array.from(map.values());
 }
 
 export function AuthModal({
@@ -31,13 +78,15 @@ export function AuthModal({
   const [password, setPassword] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [pendingSyncCount, setPendingSyncCount] = useState(0);
 
   useEffect(() => {
     if (isOpen) {
       setMode(initialMode);
       setError(null);
+      setPendingSyncCount(collectGuestAccounts(guestAccounts).length);
     }
-  }, [isOpen, initialMode]);
+  }, [isOpen, initialMode, guestAccounts]);
 
   if (!isOpen) return null;
 
@@ -53,6 +102,9 @@ export function AuthModal({
       return;
     }
 
+    const effectiveGuestAccounts = collectGuestAccounts(guestAccounts);
+    const effectiveGuestReported = collectGuestReported(guestReported);
+
     setSubmitting(true);
     try {
       const res = await fetch('/api/auth', {
@@ -65,8 +117,8 @@ export function AuthModal({
           action: mode,
           username: trimmedUser,
           password,
-          guestAccounts,
-          guestReported,
+          guestAccounts: effectiveGuestAccounts,
+          guestReported: effectiveGuestReported,
         }),
       });
 
@@ -74,6 +126,7 @@ export function AuthModal({
         authenticated?: boolean;
         user?: AuthUser;
         syncedCount?: number;
+        accounts?: AccountRecord[];
         error?: string;
       };
 
@@ -84,7 +137,7 @@ export function AuthModal({
 
       setUsername('');
       setPassword('');
-      onSuccess(data.user, data.syncedCount ?? 0);
+      onSuccess(data.user, data.syncedCount ?? 0, data.accounts ?? []);
     } catch {
       setError('Gagal menghubungi server. Periksa koneksi Anda lalu coba lagi.');
     } finally {
@@ -154,6 +207,15 @@ export function AuthModal({
               : 'Masuk dengan Nama / Username dan Password yang sudah terdaftar.'}
           </p>
         </div>
+
+        {pendingSyncCount > 0 && (
+          <div
+            data-testid="guest-sync-notice"
+            className="neu-inset rounded-xl px-4 py-2.5 text-xs font-medium text-[#1F54DE]"
+          >
+            {pendingSyncCount} akun terhubung di Mode Tamu akan otomatis disimpan ke akun Anda.
+          </div>
+        )}
 
         <div className="space-y-4">
           <div>

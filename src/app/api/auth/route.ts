@@ -71,6 +71,31 @@ async function syncGuestAccountsToUser(
   return synced;
 }
 
+async function loadUserConnectedAccounts(
+  db: Client,
+  userId: number
+): Promise<AccountRecord[]> {
+  const res = await db.execute({
+    sql: `SELECT id, platform, username, verification_code, status, created_at
+          FROM accounts
+          WHERE user_id = ? AND status = 'connected'
+          ORDER BY id DESC`,
+    args: [userId],
+  });
+
+  return res.rows.map((row) => {
+    const rec = row as Record<string, unknown>;
+    return {
+      id: Number(rec.id),
+      platform: String(rec.platform) as AccountRecord['platform'],
+      username: String(rec.username),
+      verification_code: String(rec.verification_code),
+      status: 'connected' as const,
+      created_at: String(rec.created_at ?? ''),
+    };
+  });
+}
+
 async function syncGuestReportedToUser(
   db: Client,
   userId: number,
@@ -163,7 +188,8 @@ export async function POST(req: NextRequest) {
       const db = await initDb();
       const syncedCount = await syncGuestAccountsToUser(db, session.id, body.guestAccounts);
       await syncGuestReportedToUser(db, session.id, body.guestReported);
-      return NextResponse.json({ success: true, syncedCount });
+      const accounts = await loadUserConnectedAccounts(db, session.id);
+      return NextResponse.json({ success: true, syncedCount, accounts });
     }
 
     const validation = validateUsernameAndPassword(body.username, body.password);
@@ -205,12 +231,14 @@ export async function POST(req: NextRequest) {
 
       const syncedCount = await syncGuestAccountsToUser(db, userId, body.guestAccounts);
       await syncGuestReportedToUser(db, userId, body.guestReported);
+      const accounts = await loadUserConnectedAccounts(db, userId);
 
       const user: SessionUser = { id: userId, username: validation.username };
       const res = NextResponse.json({
         authenticated: true,
         user,
         syncedCount,
+        accounts,
       });
       attachSessionCookie(res, user);
       return res;
@@ -245,11 +273,13 @@ export async function POST(req: NextRequest) {
 
       const syncedCount = await syncGuestAccountsToUser(db, user.id, body.guestAccounts);
       await syncGuestReportedToUser(db, user.id, body.guestReported);
+      const accounts = await loadUserConnectedAccounts(db, user.id);
 
       const res = NextResponse.json({
         authenticated: true,
         user,
         syncedCount,
+        accounts,
       });
       attachSessionCookie(res, user);
       return res;

@@ -168,10 +168,12 @@ export function RekapDashboard({ initialEnvStatus }: RekapDashboardProps) {
           accounts?: AccountRecord[];
           guest?: boolean;
         };
-        const connected = (data.accounts ?? []).filter(
-          (a) => a.status === 'connected'
-        );
-        setConnectedAccounts(connected);
+        if (!data.guest) {
+          const connected = (data.accounts ?? []).filter(
+            (a) => a.status === 'connected'
+          );
+          setConnectedAccounts(connected);
+        }
       }
     } catch {
       // Keep existing accounts if offline
@@ -186,6 +188,7 @@ export function RekapDashboard({ initialEnvStatus }: RekapDashboardProps) {
       const localGuestAccounts = readLocalConnected();
       const localGuestReported = readGuestReported();
       if (active) {
+        setConnectedAccounts(localGuestAccounts);
         setGuestReported(localGuestReported);
       }
 
@@ -221,6 +224,44 @@ export function RekapDashboard({ initialEnvStatus }: RekapDashboardProps) {
           if (authData.authenticated && authData.user) {
             setCurrentUser(authData.user);
             setViewMode('dashboard');
+
+            const pendingSyncAccounts = localGuestAccounts.filter(
+              (a) => a.status === 'connected'
+            );
+            if (pendingSyncAccounts.length > 0 || localGuestReported.length > 0) {
+              const syncRes = await fetch('/api/auth', {
+                method: 'POST',
+                headers: {
+                  'Content-Type': 'application/json',
+                  'X-Requested-With': 'RekapView',
+                },
+                body: JSON.stringify({
+                  action: 'sync',
+                  guestAccounts: pendingSyncAccounts,
+                  guestReported: localGuestReported,
+                }),
+              });
+
+              if (syncRes.ok && active) {
+                const syncData = (await syncRes.json()) as {
+                  accounts?: AccountRecord[];
+                };
+                try {
+                  window.localStorage.removeItem(CONNECTED_STORAGE_KEY);
+                  window.localStorage.removeItem(GUEST_REPORTED_KEY);
+                } catch {
+                  // ignore storage errors
+                }
+                setGuestReported([]);
+                if (Array.isArray(syncData.accounts)) {
+                  setConnectedAccounts(
+                    syncData.accounts.filter((a) => a.status === 'connected')
+                  );
+                  return;
+                }
+              }
+            }
+
             const accRes = await fetch('/api/accounts', { cache: 'no-store' });
             if (accRes.ok && active) {
               const accData = (await accRes.json()) as { accounts?: AccountRecord[] };
@@ -266,10 +307,20 @@ export function RekapDashboard({ initialEnvStatus }: RekapDashboardProps) {
     });
   }
 
-  async function handleAuthSuccess(user: AuthUser, syncedCount: number) {
+  async function handleAuthSuccess(
+    user: AuthUser,
+    syncedCount: number,
+    syncedAccounts?: AccountRecord[]
+  ) {
     setCurrentUser(user);
     setAuthModalOpen(false);
     setViewMode('dashboard');
+
+    if (Array.isArray(syncedAccounts)) {
+      setConnectedAccounts(
+        syncedAccounts.filter((a) => a.status === 'connected')
+      );
+    }
 
     // Clear temporary guest storage after automatic migration into user's Turso account
     try {
@@ -286,7 +337,7 @@ export function RekapDashboard({ initialEnvStatus }: RekapDashboardProps) {
     if (syncedCount > 0) {
       setStatusMessage({
         type: 'success',
-        text: `Selamat datang, ${user.username}! ${syncedCount} akun terhubung dari Mode Tamu otomatis tersimpan ke database.`,
+        text: `Selamat datang, ${user.username}! ${syncedCount} akun terhubung dari Mode Tamu otomatis tersimpan ke akun Anda.`,
       });
     } else {
       setStatusMessage(null);
@@ -838,12 +889,29 @@ export function RekapDashboard({ initialEnvStatus }: RekapDashboardProps) {
 
               {/* Active Section Content */}
               {activeTab === 'koneksi' && (
-                <AccountManager
-                  connectedAccounts={connectedAccounts}
-                  onAccountConnected={handleAccountConnected}
-                  onAccountDeleted={handleAccountDeleted}
-                  onRefreshAccounts={() => loadAccountsForSession()}
-                />
+                <div className="space-y-6">
+                  {statusMessage && (
+                    <div
+                      data-testid="koneksi-status-banner"
+                      role="status"
+                      className={`neu-extruded-sm rounded-2xl px-5 py-3.5 text-sm font-medium ${
+                        statusMessage.type === 'error'
+                          ? 'text-[#B91C1C]'
+                          : statusMessage.type === 'success'
+                          ? 'text-[#1F54DE]'
+                          : 'text-[#0B162C]'
+                      }`}
+                    >
+                      {statusMessage.text}
+                    </div>
+                  )}
+                  <AccountManager
+                    connectedAccounts={connectedAccounts}
+                    onAccountConnected={handleAccountConnected}
+                    onAccountDeleted={handleAccountDeleted}
+                    onRefreshAccounts={() => loadAccountsForSession()}
+                  />
+                </div>
               )}
 
               {activeTab === 'cari' && (

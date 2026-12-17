@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import { cookies } from 'next/headers';
 import type { NextRequest, NextResponse } from 'next/server';
 
@@ -26,10 +27,43 @@ function getSigningSecret(): string {
   if (envSecret && envSecret.length >= 16) {
     return envSecret;
   }
-  if (!globalThis.__rekapViewAuthSecret) {
-    globalThis.__rekapViewAuthSecret = crypto.randomBytes(32).toString('hex');
+
+  if (globalThis.__rekapViewAuthSecret) {
+    return globalThis.__rekapViewAuthSecret;
   }
-  return globalThis.__rekapViewAuthSecret;
+
+  const seed =
+    process.env.TURSO_AUTH_TOKEN?.trim() ||
+    process.env.TURSO_DATABASE_URL?.trim() ||
+    process.env.YOUTUBE_API_KEY?.trim();
+
+  if (seed) {
+    globalThis.__rekapViewAuthSecret = crypto
+      .createHmac('sha256', 'rekapview-session-signing-v1')
+      .update(seed)
+      .digest('hex');
+    return globalThis.__rekapViewAuthSecret;
+  }
+
+  const localSecretPath = '/tmp/.rekapview-dev-session-secret';
+  try {
+    const existing = fs.readFileSync(localSecretPath, 'utf8').trim();
+    if (existing.length >= 32) {
+      globalThis.__rekapViewAuthSecret = existing;
+      return existing;
+    }
+  } catch {
+    // create below
+  }
+
+  const generated = crypto.randomBytes(32).toString('hex');
+  try {
+    fs.writeFileSync(localSecretPath, generated, { mode: 0o600 });
+  } catch {
+    // ignore read-only fs
+  }
+  globalThis.__rekapViewAuthSecret = generated;
+  return generated;
 }
 
 export function validateUsernameAndPassword(
