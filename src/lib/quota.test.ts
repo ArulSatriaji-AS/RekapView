@@ -15,7 +15,7 @@ test('getWitaDateString computes Asia/Makassar (UTC+8) calendar date across midn
   assert.equal(getWitaDateString(new Date('2026-12-16T16:00:00.000Z')), '2026-12-17');
 });
 
-test('evaluateQuotaRequest enforces dynamic daily limits (TikTok 100, others 50) and 1 platform per day', () => {
+test('evaluateQuotaRequest enforces 100-video daily quota only for TikTok & Instagram, allows switching platforms, and leaves YouTube unlimited', () => {
   const unusedTikTok = evaluateQuotaRequest({
     currentPlatform: null,
     videosUsed: 0,
@@ -26,39 +26,29 @@ test('evaluateQuotaRequest enforces dynamic daily limits (TikTok 100, others 50)
   assert.equal(unusedTikTok.remaining, 100);
   assert.equal(unusedTikTok.limitToFetch, 100);
 
-  const unusedYouTube = evaluateQuotaRequest({
-    currentPlatform: null,
-    videosUsed: 0,
-    requestedPlatform: 'YouTube',
-    requestedCount: 50,
-  });
-  assert.equal(unusedYouTube.allowed, true);
-  assert.equal(unusedYouTube.remaining, 50);
-  assert.equal(unusedYouTube.limitToFetch, 50);
-
-  const tikTokPartial = evaluateQuotaRequest({
+  // Switching from TikTok (30 used) to Instagram is allowed and shares remaining 70 quota
+  const igAfterTikTok = evaluateQuotaRequest({
     currentPlatform: 'TikTok',
     videosUsed: 30,
-    requestedPlatform: 'TikTok',
+    requestedPlatform: 'Instagram',
     requestedCount: 100,
   });
-  assert.equal(tikTokPartial.allowed, true);
-  assert.equal(tikTokPartial.remaining, 70);
-  assert.equal(tikTokPartial.limitToFetch, 70);
+  assert.equal(igAfterTikTok.allowed, true);
+  assert.equal(igAfterTikTok.remaining, 70);
+  assert.equal(igAfterTikTok.limitToFetch, 70);
 
-  const otherPlatform = evaluateQuotaRequest({
+  // Switching to YouTube is ALWAYS allowed even when TikTok & Instagram quota is exhausted (100/100)
+  const ytWhenTtIgExhausted = evaluateQuotaRequest({
     currentPlatform: 'TikTok',
-    videosUsed: 30,
+    videosUsed: 100,
     requestedPlatform: 'YouTube',
+    requestedCount: 100,
   });
-  assert.equal(otherPlatform.allowed, false);
-  assert.equal(otherPlatform.status, 429);
-  assert.equal(otherPlatform.remaining, 70);
-  assert.equal(
-    otherPlatform.error,
-    'Kuota hari ini sudah terkunci untuk platform TikTok. Anda dapat memilih platform lain besok pukul 00:00 WITA.'
-  );
+  assert.equal(ytWhenTtIgExhausted.allowed, true);
+  assert.equal(ytWhenTtIgExhausted.status, 200);
+  assert.equal(ytWhenTtIgExhausted.limitToFetch, 100);
 
+  // TikTok & Instagram are blocked once 100/100 is reached
   const exhaustedTikTok = evaluateQuotaRequest({
     currentPlatform: 'TikTok',
     videosUsed: 100,
@@ -67,17 +57,17 @@ test('evaluateQuotaRequest enforces dynamic daily limits (TikTok 100, others 50)
   assert.equal(exhaustedTikTok.allowed, false);
   assert.equal(exhaustedTikTok.status, 429);
   assert.equal(exhaustedTikTok.remaining, 0);
-  assert.match(exhaustedTikTok.error ?? '', /100 video/);
+  assert.match(exhaustedTikTok.error ?? '', /100 video TikTok & Instagram/);
 
-  const exhaustedYouTube = evaluateQuotaRequest({
-    currentPlatform: 'YouTube',
-    videosUsed: 50,
-    requestedPlatform: 'YouTube',
+  const exhaustedInstagram = evaluateQuotaRequest({
+    currentPlatform: 'TikTok',
+    videosUsed: 100,
+    requestedPlatform: 'Instagram',
   });
-  assert.equal(exhaustedYouTube.allowed, false);
-  assert.equal(exhaustedYouTube.status, 429);
-  assert.equal(exhaustedYouTube.remaining, 0);
-  assert.match(exhaustedYouTube.error ?? '', /50 video/);
+  assert.equal(exhaustedInstagram.allowed, false);
+  assert.equal(exhaustedInstagram.status, 429);
+  assert.equal(exhaustedInstagram.remaining, 0);
+  assert.match(exhaustedInstagram.error ?? '', /100 video TikTok & Instagram/);
 });
 
 test('buildQuotaIdentity isolates logged-in users and combines guest cookie with hashed IP', () => {

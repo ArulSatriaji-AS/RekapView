@@ -3,9 +3,11 @@ import type { NextRequest, NextResponse } from 'next/server';
 import { getSessionFromRequest } from './auth';
 import { initDb } from './db';
 import {
+  MAX_TT_IG_DAILY_QUOTA,
   Platform,
   QuotaStatus,
-  getDailyLimit,
+  getPerSearchFetchCap,
+  isQuotaLimitedPlatform,
   isValidPlatform,
 } from './rekap-utils';
 
@@ -137,46 +139,39 @@ export function evaluateQuotaRequest(params: {
   requestedCount?: number;
   dailyLimit?: number;
 }): QuotaEvaluation {
-  const effectivePlatform = params.requestedPlatform ?? params.currentPlatform;
-  const limit = params.dailyLimit ?? getDailyLimit(effectivePlatform);
+  const perSearchCap = getPerSearchFetchCap(params.requestedPlatform);
+  const desired =
+    typeof params.requestedCount === 'number' && params.requestedCount > 0
+      ? Math.round(params.requestedCount)
+      : perSearchCap;
+
+  // YouTube & Facebook tidak dibatasi kuota 100/hari dan bebas pindah akun kapan saja
+  if (params.requestedPlatform && !isQuotaLimitedPlatform(params.requestedPlatform)) {
+    const fetchCap = Math.min(perSearchCap, desired);
+    return {
+      allowed: true,
+      status: 200,
+      remaining: fetchCap,
+      limitToFetch: fetchCap,
+    };
+  }
+
+  // TikTok & Instagram berbagi kuota harian 100 video/hari untuk menghemat kuota gratis
+  const limit = params.dailyLimit ?? MAX_TT_IG_DAILY_QUOTA;
   const safeUsed = Number.isFinite(params.videosUsed)
     ? Math.max(0, Math.min(limit, Math.round(params.videosUsed)))
     : 0;
   const remaining = Math.max(0, limit - safeUsed);
 
-  if (
-    params.currentPlatform &&
-    params.requestedPlatform &&
-    params.currentPlatform !== params.requestedPlatform
-  ) {
-    const lockedLimit = getDailyLimit(params.currentPlatform);
-    const lockedRemaining = Math.max(
-      0,
-      lockedLimit - Math.max(0, Math.min(lockedLimit, Math.round(params.videosUsed)))
-    );
-    return {
-      allowed: false,
-      status: 429,
-      error: `Kuota hari ini sudah terkunci untuk platform ${params.currentPlatform}. Anda dapat memilih platform lain besok pukul ${QUOTA_RESET_TIME_LABEL}.`,
-      remaining: lockedRemaining,
-      limitToFetch: 0,
-    };
-  }
-
   if (remaining <= 0) {
     return {
       allowed: false,
       status: 429,
-      error: `Batas ${limit} video hari ini tercapai. Kuota akan direset pukul ${QUOTA_RESET_TIME_LABEL}.`,
+      error: `Batas ${limit} video TikTok & Instagram hari ini tercapai. YouTube tetap dapat digunakan tanpa batas, dan kuota TT & IG akan direset pukul ${QUOTA_RESET_TIME_LABEL}.`,
       remaining: 0,
       limitToFetch: 0,
     };
   }
-
-  const desired =
-    typeof params.requestedCount === 'number' && params.requestedCount > 0
-      ? Math.round(params.requestedCount)
-      : remaining;
 
   return {
     allowed: true,
@@ -198,35 +193,40 @@ export async function readDailyQuotaStatus(
     args: [usageDate, ...identity.checkKeys],
   });
 
-  let activePlatform: Platform | null = null;
+  let activeLimitedPlatform: Platform | null = null;
   let maxUsed = 0;
 
   for (const row of res.rows) {
     const rec = row as Record<string, unknown>;
     const rowPlatform = isValidPlatform(rec.platform) ? rec.platform : null;
-    const rowCap = getDailyLimit(rowPlatform ?? activePlatform);
-    const rowUsed = Math.max(0, Math.min(rowCap, Number(rec.videos_used) || 0));
+    if (!isQuotaLimitedPlatform(rowPlatform)) {
+      continue;
+    }
 
-    if (!activePlatform && rowPlatform) {
-      activePlatform = rowPlatform;
+    const rowUsed = Math.max(
+      0,
+      Math.min(MAX_TT_IG_DAILY_QUOTA, Number(rec.videos_used) || 0)
+    );
+
+    if (!activeLimitedPlatform && rowPlatform) {
+      activeLimitedPlatform = rowPlatform;
     }
     if (rowUsed > maxUsed) {
       maxUsed = rowUsed;
       if (rowPlatform) {
-        activePlatform = rowPlatform;
+        activeLimitedPlatform = rowPlatform;
       }
     }
   }
 
-  const limit = getDailyLimit(activePlatform);
-  const clampedUsed = Math.max(0, Math.min(limit, maxUsed));
+  const clampedUsed = Math.max(0, Math.min(MAX_TT_IG_DAILY_QUOTA, maxUsed));
 
   return {
     date: usageDate,
-    platform: activePlatform,
+    platform: activeLimitedPlatform,
     videosUsed: clampedUsed,
-    limit,
-    remaining: Math.max(0, limit - clampedUsed),
+    limit: MAX_TT_IG_DAILY_QUOTA,
+    remaining: Math.max(0, MAX_TT_IG_DAILY_QUOTA - clampedUsed),
     resetTimeLabel: QUOTA_RESET_TIME_LABEL,
   };
 }
@@ -246,19 +246,14 @@ export async function consumeDailyQuota(
   addedCount: number,
   usageDate: string = getWitaDateString()
 ): Promise<QuotaStatus> {
-  const safeAdded = Number.isFinite(addedCount) ? Math.max(0, Math.round(addedCount)) : 0;
   const current = await readDailyQuotaStatus(identity, usageDate);
+  const safeAdded = Number.isFinite(addedCount) ? Math.max(0, Math.round(addedCount)) : 0;
 
-  if (safeAdded <= 0) {
+  if (safeAdded <= 0 || !isQuotaLimitedPlatform(platform)) {
     return current;
   }
 
-  if (current.platform && current.platform !== platform) {
-    return current;
-  }
-
-  const platformLimit = getDailyLimit(platform);
-  const nextTotal = Math.min(platformLimit, current.videosUsed + safeAdded);
+  const nextTotal = Math.min(MAX_TT_IG_DAILY_QUOTA, current.videosUsed + safeAdded);
   const nowIso = new Date().toISOString();
   const db = await initDb();
 
@@ -270,7 +265,7 @@ export async function consumeDailyQuota(
               platform = excluded.platform,
               videos_used = MIN(?, MAX(daily_usage.videos_used, excluded.videos_used)),
               updated_at = excluded.updated_at`,
-      args: [userKey, usageDate, platform, nextTotal, nowIso, platformLimit],
+      args: [userKey, usageDate, platform, nextTotal, nowIso, MAX_TT_IG_DAILY_QUOTA],
     });
   }
 
@@ -278,8 +273,8 @@ export async function consumeDailyQuota(
     date: usageDate,
     platform,
     videosUsed: nextTotal,
-    limit: platformLimit,
-    remaining: Math.max(0, platformLimit - nextTotal),
+    limit: MAX_TT_IG_DAILY_QUOTA,
+    remaining: Math.max(0, MAX_TT_IG_DAILY_QUOTA - nextTotal),
     resetTimeLabel: QUOTA_RESET_TIME_LABEL,
   };
 }

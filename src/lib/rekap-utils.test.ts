@@ -7,7 +7,9 @@ import {
   formatViews,
   generateVerificationCode,
   getDailyLimit,
+  getPerSearchFetchCap,
   isAllowedSocialUrl,
+  isQuotaLimitedPlatform,
   matchesKeywordFilter,
   matchesTagAccountFilter,
   matchesVideoFilters,
@@ -291,14 +293,26 @@ test('matchesVideoFilters handles multi-hashtag OR + Tag Akun AND accurately', (
   );
 });
 
-test('getDailyLimit returns 100 for TikTok and 50 for YouTube, Instagram, Facebook, and fallback', () => {
+test('isQuotaLimitedPlatform, getDailyLimit, and getPerSearchFetchCap enforce 100 limit on TT & IG only and unlimited daily YouTube', () => {
+  assert.equal(isQuotaLimitedPlatform('TikTok'), true);
+  assert.equal(isQuotaLimitedPlatform('tiktok'), true);
+  assert.equal(isQuotaLimitedPlatform('Instagram'), true);
+  assert.equal(isQuotaLimitedPlatform('instagram'), true);
+  assert.equal(isQuotaLimitedPlatform('YouTube'), false);
+  assert.equal(isQuotaLimitedPlatform('Facebook'), false);
+  assert.equal(isQuotaLimitedPlatform(null), false);
+
   assert.equal(getDailyLimit('TikTok'), 100);
-  assert.equal(getDailyLimit('tiktok'), 100);
-  assert.equal(getDailyLimit('YouTube'), 50);
-  assert.equal(getDailyLimit('Instagram'), 50);
-  assert.equal(getDailyLimit('Facebook'), 50);
-  assert.equal(getDailyLimit(''), 50);
-  assert.equal(getDailyLimit(null), 50);
-  assert.equal(getDailyLimit(undefined), 50);
+  assert.equal(getDailyLimit('Instagram'), 100);
+  assert.equal(getDailyLimit('YouTube'), null);
+  assert.equal(getDailyLimit('Facebook'), null);
+  assert.equal(getDailyLimit(''), 100);
+  assert.equal(getDailyLimit(null), 100);
+  assert.equal(getDailyLimit(undefined), 100);
+
+  assert.equal(getPerSearchFetchCap('YouTube'), 100);
+  assert.equal(getPerSearchFetchCap('TikTok'), 100);
+  assert.equal(getPerSearchFetchCap('Instagram'), 100);
+  assert.equal(getPerSearchFetchCap('Facebook'), 50);
 });
 

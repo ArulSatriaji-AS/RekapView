@@ -1,12 +1,32 @@
 export const MAX_VIDEO_RESULTS = 50;
 export const MAX_TIKTOK_VIDEO_RESULTS = 100;
+export const MAX_TT_IG_DAILY_QUOTA = 100;
 
 export const PLATFORMS = ['YouTube', 'TikTok', 'Instagram', 'Facebook'] as const;
 export type Platform = (typeof PLATFORMS)[number];
 
-export function getDailyLimit(platform?: string | null): number {
-  if (typeof platform === 'string' && platform.trim().toLowerCase() === 'tiktok') {
-    return MAX_TIKTOK_VIDEO_RESULTS;
+export function isQuotaLimitedPlatform(platform?: string | null): boolean {
+  if (typeof platform !== 'string') return false;
+  const normalized = platform.trim().toLowerCase();
+  return normalized === 'tiktok' || normalized === 'instagram';
+}
+
+export function getDailyLimit(platform?: string | null): number | null {
+  if (isQuotaLimitedPlatform(platform)) {
+    return MAX_TT_IG_DAILY_QUOTA;
+  }
+  if (typeof platform === 'string' && platform.trim().length > 0) {
+    return null; // YouTube & Facebook tidak dibatasi kuota harian
+  }
+  return MAX_TT_IG_DAILY_QUOTA;
+}
+
+export function getPerSearchFetchCap(platform?: string | null): number {
+  if (typeof platform === 'string') {
+    const normalized = platform.trim().toLowerCase();
+    if (normalized === 'youtube' || normalized === 'tiktok' || normalized === 'instagram') {
+      return MAX_TIKTOK_VIDEO_RESULTS;
+    }
   }
   return MAX_VIDEO_RESULTS;
 }

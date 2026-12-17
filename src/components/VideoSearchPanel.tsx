@@ -4,9 +4,10 @@ import { useState, FormEvent, SyntheticEvent } from 'react';
 import {
   AccountRecord,
   MAX_TIKTOK_VIDEO_RESULTS,
+  MAX_TT_IG_DAILY_QUOTA,
   QuotaStatus,
   VideoItem,
-  getDailyLimit,
+  isQuotaLimitedPlatform,
   parseBulkVideoUrls,
 } from '@/lib/rekap-utils';
 
@@ -50,34 +51,30 @@ export function VideoSearchPanel({
   const [directUrl, setDirectUrl] = useState('');
   const [addingDirect, setAddingDirect] = useState(false);
 
-  const lockedPlatform = quotaStatus?.platform ?? null;
   const videosUsed = quotaStatus?.videosUsed ?? 0;
-  const isQuotaActive = Boolean(lockedPlatform) || videosUsed > 0;
-
-  const enabledAccounts = lockedPlatform
-    ? connectedAccounts.filter((a) => a.platform === lockedPlatform)
-    : connectedAccounts;
+  const dailyLimit = quotaStatus?.limit ?? MAX_TT_IG_DAILY_QUOTA;
+  const remainingQuota = Math.max(0, quotaStatus?.remaining ?? dailyLimit - videosUsed);
+  const isTtIgQuotaExhausted = remainingQuota <= 0;
 
   const effectiveAccountId =
-    selectedAccountId && enabledAccounts.some((a) => String(a.id) === selectedAccountId)
+    selectedAccountId &&
+    connectedAccounts.some((a) => String(a.id) === selectedAccountId)
       ? selectedAccountId
-      : enabledAccounts[0]
-      ? String(enabledAccounts[0].id)
+      : connectedAccounts[0]
+      ? String(connectedAccounts[0].id)
       : '';
 
   const selectedAccount =
     connectedAccounts.find((a) => String(a.id) === effectiveAccountId) ?? null;
 
-  const dailyLimit = isQuotaActive
-    ? quotaStatus?.limit ?? getDailyLimit(lockedPlatform)
-    : getDailyLimit(selectedAccount?.platform);
-  const remainingQuota = isQuotaActive
-    ? Math.max(0, quotaStatus?.remaining ?? dailyLimit - videosUsed)
-    : dailyLimit;
-  const isQuotaExhausted = isQuotaActive && remainingQuota <= 0;
-  const bulkLinkLimit = lockedPlatform
-    ? getDailyLimit(lockedPlatform)
-    : getDailyLimit(selectedAccount?.platform);
+  const isSelectedQuotaLimited = isQuotaLimitedPlatform(selectedAccount?.platform);
+  const isSearchQuotaExhausted = isSelectedQuotaLimited && isTtIgQuotaExhausted;
+  const hasUnlimitedDirectLink = /(?:youtube\.com|youtu\.be|facebook\.com|fb\.watch)/i.test(
+    directUrl
+  );
+  const isDirectQuotaExhausted =
+    isTtIgQuotaExhausted && isSelectedQuotaLimited && !hasUnlimitedDirectLink;
+
   const progressPercent = Math.min(
     100,
     Math.max(0, Math.round((videosUsed / Math.max(1, dailyLimit)) * 100))
@@ -85,9 +82,9 @@ export function VideoSearchPanel({
 
   async function handleAccountSearch(e?: FormEvent | SyntheticEvent) {
     e?.preventDefault();
-    if (isQuotaExhausted) {
+    if (isSearchQuotaExhausted) {
       onSearchError(
-        `Batas ${dailyLimit} video hari ini tercapai. Kuota akan direset pukul ${
+        `Batas ${dailyLimit} video TikTok & Instagram hari ini tercapai. YouTube tetap dapat digunakan tanpa batas, dan kuota TT & IG akan direset pukul ${
           quotaStatus?.resetTimeLabel ?? '00:00 WITA'
         }.`
       );
@@ -95,11 +92,7 @@ export function VideoSearchPanel({
     }
 
     if (!effectiveAccountId) {
-      onSearchError(
-        lockedPlatform
-          ? `Kuota hari ini terkunci untuk platform ${lockedPlatform}. Hubungkan akun ${lockedPlatform} atau tunggu reset pukul 00:00 WITA.`
-          : 'Hubungkan minimal satu akun terlebih dahulu untuk mencari video.'
-      );
+      onSearchError('Hubungkan minimal satu akun terlebih dahulu untuk mencari video.');
       return;
     }
 
@@ -167,11 +160,9 @@ export function VideoSearchPanel({
 
   async function handleDirectUrlSubmit(e?: FormEvent | SyntheticEvent) {
     e?.preventDefault();
-    if (isQuotaExhausted) {
+    if (isDirectQuotaExhausted) {
       onSearchError(
-        `Batas ${dailyLimit} video hari ini tercapai. Kuota akan direset pukul ${
-          quotaStatus?.resetTimeLabel ?? '00:00 WITA'
-        }.`
+        `Batas ${dailyLimit} video TikTok & Instagram hari ini tercapai. Anda tetap dapat menempelkan link YouTube tanpa batas.`
       );
       return;
     }
@@ -234,47 +225,47 @@ export function VideoSearchPanel({
     }
   }
 
+  const bulkLinkLabel =
+    selectedAccount?.platform === 'YouTube'
+      ? 'Tambah via Link Video (Hingga 100 link sekaligus · YouTube Tanpa Batas Harian)'
+      : selectedAccount?.platform === 'TikTok' || selectedAccount?.platform === 'Instagram'
+      ? 'Tambah via Link Video (Hingga 100 link sekaligus · Kuota TT & IG)'
+      : 'Tambah via Link Video (Hingga 100 link sekaligus)';
+
   return (
     <section id="pencarian" className="scroll-mt-24 space-y-5">
-      {/* Indikator Kuota Harian (1 Hari, 1 Platform, TikTok 100 / Lainnya 50 Video) */}
+      {/* Indikator Kuota Harian (100 Video Khusus TikTok & Instagram · YouTube Tanpa Batas) */}
       <div
         data-testid="daily-quota-banner"
         className="neu-extruded-sm rounded-2xl px-5 py-4 space-y-2.5"
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
           <p className="text-xs sm:text-sm font-semibold text-[#0B162C]">
-            {isQuotaActive
-              ? `Kuota Hari Ini: ${lockedPlatform ?? 'Aktif'} · ${videosUsed} / ${dailyLimit} video · Reset pukul ${
-                  quotaStatus?.resetTimeLabel ?? '00:00 WITA'
-                }`
-              : 'Kuota Hari Ini: Belum digunakan · Pilih 1 platform (TikTok maks. 100 video · YT/IG/FB maks. 50 video/hari)'}
+            Kuota Harian TikTok &amp; Instagram: {videosUsed} / {dailyLimit} video · YouTube: Tanpa Batas · Reset pukul{' '}
+            {quotaStatus?.resetTimeLabel ?? '00:00 WITA'}
           </p>
-          {isQuotaActive && (
-            <span
-              className={`text-xs font-bold ${
-                isQuotaExhausted ? 'text-[#B91C1C]' : 'text-[#1F54DE]'
-              }`}
-            >
-              Sisa {remainingQuota} video
-            </span>
-          )}
+          <span
+            className={`text-xs font-bold ${
+              isTtIgQuotaExhausted ? 'text-[#B91C1C]' : 'text-[#1F54DE]'
+            }`}
+          >
+            Sisa TT &amp; IG: {remainingQuota} video
+          </span>
         </div>
 
-        {isQuotaActive && (
+        <div
+          role="progressbar"
+          aria-label="Penggunaan kuota harian TikTok dan Instagram"
+          aria-valuenow={videosUsed}
+          aria-valuemin={0}
+          aria-valuemax={dailyLimit}
+          className="neu-inset h-2.5 w-full rounded-full overflow-hidden p-0.5"
+        >
           <div
-            role="progressbar"
-            aria-label="Penggunaan kuota video harian"
-            aria-valuenow={videosUsed}
-            aria-valuemin={0}
-            aria-valuemax={dailyLimit}
-            className="neu-inset h-2.5 w-full rounded-full overflow-hidden p-0.5"
-          >
-            <div
-              className="h-full rounded-full bg-[#1F54DE] transition-all duration-300"
-              style={{ width: `${progressPercent}%` }}
-            />
-          </div>
-        )}
+            className="h-full rounded-full bg-[#1F54DE] transition-all duration-300"
+            style={{ width: `${progressPercent}%` }}
+          />
+        </div>
       </div>
 
       <div className="neu-extruded rounded-2xl p-6 md:p-8">
@@ -282,11 +273,11 @@ export function VideoSearchPanel({
           Pencarian &amp; Filter Video
         </h2>
         <p className="mt-1.5 text-sm text-[#0B162C]/70">
-          Ambil daftar video terbaru dari akun terhubung dan saring berdasarkan hashtag atau tag akun pada deskripsi.
+          Ambil daftar video terbaru dari akun terhubung (bebas pindah antar akun kapan saja) dan saring berdasarkan hashtag atau tag akun pada deskripsi.
         </p>
 
         <form onSubmit={handleAccountSearch} className="mt-5 space-y-4">
-          {/* Baris 1: Dropdown Pilih Akun Terhubung (Lebar Penuh) */}
+          {/* Baris 1: Dropdown Pilih Akun Terhubung (Bebas Ganti Akun) */}
           <div>
             <label
               htmlFor="search-account"
@@ -298,34 +289,24 @@ export function VideoSearchPanel({
               id="search-account"
               value={effectiveAccountId}
               onChange={(e) => setSelectedAccountId(e.target.value)}
-              disabled={connectedAccounts.length === 0 || enabledAccounts.length === 0}
-              className="neu-inset w-full h-11 px-3.5 rounded-xl text-sm font-medium text-[#0B162C] disabled:opacity-60 focus:outline-2 focus:outline-[#1F54DE]"
+              disabled={connectedAccounts.length === 0}
+              className="neu-inset w-full h-11 px-3.5 rounded-xl text-sm font-medium text-[#0B162C] disabled:opacity-60 focus:outline-2 focus:outline-[#1F54DE] cursor-pointer"
             >
               {connectedAccounts.length === 0 ? (
                 <option value="">Belum ada akun terhubung</option>
-              ) : enabledAccounts.length === 0 && lockedPlatform ? (
-                <option value="">
-                  Terkunci ke {lockedPlatform} hari ini (belum ada akun {lockedPlatform} terhubung)
-                </option>
               ) : (
-                connectedAccounts.map((acc) => {
-                  const isLockedMatch = Boolean(lockedPlatform && acc.platform === lockedPlatform);
-                  const isOtherDisabled = Boolean(lockedPlatform && acc.platform !== lockedPlatform);
-                  return (
-                    <option key={acc.id} value={acc.id} disabled={isOtherDisabled}>
-                      {acc.platform} · {acc.username}
-                      {isLockedMatch ? ' (Terkunci hari ini)' : ''}
-                      {isOtherDisabled ? ` (Terkunci ke ${lockedPlatform})` : ''}
-                    </option>
-                  );
-                })
+                connectedAccounts.map((acc) => (
+                  <option key={acc.id} value={acc.id}>
+                    {acc.platform} · {acc.username}
+                  </option>
+                ))
               )}
             </select>
           </div>
 
           {/* Baris 2: 2 Kolom Sejajar (Hashtag & Tag Akun) + Tombol Cari Video */}
           <div className="grid grid-cols-1 md:grid-cols-12 gap-4 items-end">
-            <div className={isQuotaExhausted ? 'md:col-span-4' : 'md:col-span-5'}>
+            <div className={isSearchQuotaExhausted ? 'md:col-span-4' : 'md:col-span-5'}>
               <label
                 htmlFor="search-keyword"
                 className="block text-xs font-semibold text-[#0B162C] mb-2"
@@ -342,7 +323,7 @@ export function VideoSearchPanel({
               />
             </div>
 
-            <div className={isQuotaExhausted ? 'md:col-span-4' : 'md:col-span-5'}>
+            <div className={isSearchQuotaExhausted ? 'md:col-span-4' : 'md:col-span-5'}>
               <label
                 htmlFor="search-tag-account"
                 className="block text-xs font-semibold text-[#0B162C] mb-2"
@@ -359,31 +340,31 @@ export function VideoSearchPanel({
               />
             </div>
 
-            <div className={isQuotaExhausted ? 'md:col-span-4' : 'md:col-span-2'}>
+            <div className={isSearchQuotaExhausted ? 'md:col-span-4' : 'md:col-span-2'}>
               <button
                 type="button"
                 onClick={handleAccountSearch}
                 disabled={
                   searching ||
-                  isQuotaExhausted ||
+                  isSearchQuotaExhausted ||
                   connectedAccounts.length === 0 ||
                   !effectiveAccountId
                 }
                 className={`neu-btn-primary w-full min-h-11 py-2.5 px-4 rounded-xl text-sm font-semibold text-center leading-snug disabled:opacity-55 cursor-pointer disabled:cursor-not-allowed ${
-                  isQuotaExhausted ? '' : 'whitespace-nowrap'
+                  isSearchQuotaExhausted ? '' : 'whitespace-nowrap'
                 }`}
               >
                 {searching
                   ? 'Mencari...'
-                  : isQuotaExhausted
-                  ? `Batas ${dailyLimit} video hari ini tercapai`
+                  : isSearchQuotaExhausted
+                  ? 'Batas 100 video TT & IG hari ini tercapai'
                   : 'Cari Video'}
               </button>
             </div>
           </div>
         </form>
 
-        {/* Direct Multi-Link Video Input (Dynamic: 100 TikTok, 50 Others) */}
+        {/* Direct Multi-Link Video Input */}
         <div className="mt-6 pt-5 border-t border-[#D1D9E6]/70">
           <form
             onSubmit={handleDirectUrlSubmit}
@@ -394,7 +375,7 @@ export function VideoSearchPanel({
                 htmlFor="direct-video-url"
                 className="block text-xs font-semibold text-[#0B162C] mb-2"
               >
-                Tambah via Link Video (Hingga {bulkLinkLimit} link sekaligus)
+                {bulkLinkLabel}
               </label>
               <textarea
                 id="direct-video-url"
@@ -402,9 +383,9 @@ export function VideoSearchPanel({
                 value={directUrl}
                 onChange={(e) => setDirectUrl(e.target.value)}
                 placeholder={
-                  bulkLinkLimit === MAX_TIKTOK_VIDEO_RESULTS
+                  selectedAccount?.platform === 'TikTok'
                     ? 'Tempel link video atau teks/page source profil TikTok (hingga 100 link sekaligus)...'
-                    : 'Tempel link video atau teks/page source (hingga 50 link sekaligus)...'
+                    : 'Tempel link video atau teks/page source YouTube, TikTok, Instagram, atau Facebook (hingga 100 link sekaligus)...'
                 }
                 className="neu-inset w-full px-4 py-2.5 rounded-xl text-sm text-[#0B162C] placeholder:text-[#0B162C]/40 focus:outline-2 focus:outline-[#1F54DE] resize-y min-h-[60px]"
               />
@@ -413,15 +394,15 @@ export function VideoSearchPanel({
             <button
               type="button"
               onClick={handleDirectUrlSubmit}
-              disabled={addingDirect || isQuotaExhausted}
+              disabled={addingDirect || isDirectQuotaExhausted}
               className={`neu-btn-secondary min-h-11 py-2.5 px-5 rounded-xl text-sm font-semibold text-center leading-snug shrink-0 disabled:opacity-55 cursor-pointer disabled:cursor-not-allowed ${
-                isQuotaExhausted ? '' : 'whitespace-nowrap'
+                isDirectQuotaExhausted ? '' : 'whitespace-nowrap'
               }`}
             >
               {addingDirect
                 ? 'Menarik Data...'
-                : isQuotaExhausted
-                ? `Batas ${dailyLimit} video hari ini tercapai`
+                : isDirectQuotaExhausted
+                ? 'Batas 100 video TT & IG hari ini tercapai'
                 : 'Tambah Video'}
             </button>
           </form>

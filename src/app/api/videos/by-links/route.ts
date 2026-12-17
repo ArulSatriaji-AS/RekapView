@@ -6,7 +6,11 @@ import {
   evaluateQuotaRequest,
   getQuotaStatusForRequest,
 } from '@/lib/quota';
-import { MAX_TIKTOK_VIDEO_RESULTS, Platform, parseBulkVideoUrls } from '@/lib/rekap-utils';
+import {
+  MAX_TIKTOK_VIDEO_RESULTS,
+  isQuotaLimitedPlatform,
+  parseBulkVideoUrls,
+} from '@/lib/rekap-utils';
 import { applyDuplicateLocks } from '@/lib/reported-locks';
 import { fetchBulkVideosByUrls, fetchSingleVideoByUrl } from '@/lib/social-fetcher';
 import { detectPlatformFromUrl } from '@/lib/social-parser';
@@ -84,15 +88,19 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const detectedPlatforms = Array.from(
-      new Set(
-        rawBulkList
-          .map((link) => detectPlatformFromUrl(link))
-          .filter((p): p is Platform => Boolean(p))
-      )
-    );
+    const limitedUrls: string[] = [];
+    const unlimitedUrls: string[] = [];
+    for (const link of rawBulkList) {
+      const detected = detectPlatformFromUrl(link);
+      if (!detected) continue;
+      if (isQuotaLimitedPlatform(detected)) {
+        limitedUrls.push(link);
+      } else {
+        unlimitedUrls.push(link);
+      }
+    }
 
-    if (detectedPlatforms.length === 0) {
+    if (limitedUrls.length === 0 && unlimitedUrls.length === 0) {
       return withCookie(
         NextResponse.json(
           {
@@ -106,54 +114,35 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    if (quota.platform) {
-      const conflicting = detectedPlatforms.find((p) => p !== quota.platform);
-      if (conflicting) {
-        const evalConflict = evaluateQuotaRequest({
-          currentPlatform: quota.platform,
-          videosUsed: quota.videosUsed,
-          requestedPlatform: conflicting,
-        });
+    let allowedLimitedCount = limitedUrls.length;
+    let remainingTtIg = quota.remaining;
+
+    if (limitedUrls.length > 0) {
+      const evaluation = evaluateQuotaRequest({
+        currentPlatform: quota.platform,
+        videosUsed: quota.videosUsed,
+        requestedPlatform: 'TikTok',
+        requestedCount: limitedUrls.length,
+      });
+
+      if (!evaluation.allowed && unlimitedUrls.length === 0) {
         return withCookie(
           NextResponse.json(
-            { videos: [], quota, error: evalConflict.error },
-            { status: 429 }
+            { videos: [], quota, error: evaluation.error },
+            { status: evaluation.status }
           )
         );
       }
-    } else if (detectedPlatforms.length > 1) {
-      return withCookie(
-        NextResponse.json(
-          {
-            videos: [],
-            quota,
-            error:
-              'Kuota harian hanya berlaku untuk 1 platform per hari. Pastikan seluruh link berasal dari platform yang sama.',
-          },
-          { status: 400 }
-        )
-      );
+
+      remainingTtIg = evaluation.allowed ? evaluation.remaining : 0;
+      allowedLimitedCount = evaluation.allowed ? evaluation.limitToFetch : 0;
     }
 
-    const targetPlatform = quota.platform ?? detectedPlatforms[0];
-    const evaluation = evaluateQuotaRequest({
-      currentPlatform: quota.platform,
-      videosUsed: quota.videosUsed,
-      requestedPlatform: targetPlatform,
-      requestedCount: rawBulkList.length,
-    });
-
-    if (!evaluation.allowed) {
-      return withCookie(
-        NextResponse.json(
-          { videos: [], quota, error: evaluation.error },
-          { status: evaluation.status }
-        )
-      );
-    }
-
-    const urlsToFetch = rawBulkList.slice(0, evaluation.limitToFetch);
-    const wasTrimmedByQuota = rawBulkList.length > urlsToFetch.length;
+    const urlsToFetch = [
+      ...unlimitedUrls,
+      ...limitedUrls.slice(0, allowedLimitedCount),
+    ].slice(0, MAX_TIKTOK_VIDEO_RESULTS);
+    const wasTrimmedByQuota = limitedUrls.length > allowedLimitedCount;
 
     if (urlsToFetch.length === 1 && !keyword && !tagAccount) {
       const { video, note } = await fetchSingleVideoByUrl(urlsToFetch[0]);
@@ -165,7 +154,9 @@ export async function POST(req: NextRequest) {
           )
         );
       }
-      const updatedQuota = await consumeDailyQuota(identity, targetPlatform, 1);
+      const updatedQuota = isQuotaLimitedPlatform(video.platform)
+        ? await consumeDailyQuota(identity, video.platform, 1)
+        : quota;
       const lockedVideos = await applyDuplicateLocks([video], userId, guestLockedSet);
       return withCookie(
         NextResponse.json({
@@ -176,13 +167,19 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const { videos, fetchedCount, invalidCount, filteredOutCount, note } =
-      await fetchBulkVideosByUrls(
-        urlsToFetch,
-        keyword,
-        tagAccount,
-        evaluation.limitToFetch
-      );
+    const {
+      videos,
+      limitedFetchedCount,
+      lastLimitedPlatform,
+      invalidCount,
+      filteredOutCount,
+      note,
+    } = await fetchBulkVideosByUrls(
+      urlsToFetch,
+      keyword,
+      tagAccount,
+      urlsToFetch.length
+    );
 
     if (videos.length === 0 && invalidCount > 0 && filteredOutCount === 0) {
       return withCookie(
@@ -199,23 +196,25 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const deductedCount = Math.min(evaluation.remaining, fetchedCount);
+    const deductedCount = Math.min(remainingTtIg, limitedFetchedCount);
     const updatedQuota =
-      deductedCount > 0
-        ? await consumeDailyQuota(identity, targetPlatform, deductedCount)
+      deductedCount > 0 && lastLimitedPlatform
+        ? await consumeDailyQuota(identity, lastLimitedPlatform, deductedCount)
         : quota;
 
     const finalNote = wasTrimmedByQuota
       ? [
           note,
-          `Diproses ${urlsToFetch.length} link sesuai sisa kuota harian (${evaluation.remaining} video).`,
+          remainingTtIg > 0
+            ? `Link TikTok/Instagram diproses sesuai sisa kuota harian (${remainingTtIg} video).`
+            : 'Link TikTok/Instagram dilewati karena kuota harian TT & IG (100 video) telah tercapai.',
         ]
           .filter(Boolean)
           .join(' ')
       : note;
 
     const lockedVideos = await applyDuplicateLocks(
-      videos.slice(0, evaluation.limitToFetch),
+      videos.slice(0, MAX_TIKTOK_VIDEO_RESULTS),
       userId,
       guestLockedSet
     );

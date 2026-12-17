@@ -5,8 +5,9 @@ import {
   VideoItem,
   buildProfileUrl,
   formatDateYmd,
-  getDailyLimit,
+  getPerSearchFetchCap,
   isAllowedSocialUrl,
+  isQuotaLimitedPlatform,
   matchesVideoFilters,
 } from './rekap-utils';
 import {
@@ -359,14 +360,14 @@ async function fetchYouTubeVideosViaApi(
   username: string,
   keyword?: string,
   tagAccount?: string,
-  maxResults: number = MAX_VIDEO_RESULTS
+  maxResults: number = MAX_TIKTOK_VIDEO_RESULTS
 ): Promise<{ videos: VideoItem[]; unfilteredVideos?: VideoItem[]; note?: string }> {
   const apiKey = process.env.YOUTUBE_API_KEY?.trim();
   if (!apiKey) {
     throw new Error('YOUTUBE_API_KEY_MISSING');
   }
 
-  const limitKuota = Math.max(1, Math.min(MAX_VIDEO_RESULTS, maxResults));
+  const limitKuota = Math.max(1, Math.min(MAX_TIKTOK_VIDEO_RESULTS, maxResults));
   const handle = username.replace(/^@+/, '');
   const keyParam = encodeURIComponent(apiKey);
 
@@ -424,76 +425,98 @@ async function fetchYouTubeVideosViaApi(
     };
   }
 
-  // 2. Fetch latest up to limitKuota videos from uploads playlist
-  const playlistRes = await fetch(
-    `https://www.googleapis.com/youtube/v3/playlistItems?part=snippet&playlistId=${encodeURIComponent(
-      uploadsPlaylistId
-    )}&maxResults=${limitKuota}&key=${keyParam}`,
-    { signal: AbortSignal.timeout(8000) }
-  );
+  // 2. Fetch latest up to limitKuota videos from uploads playlist (paginated max 50 per page)
+  const collectedIds: string[] = [];
+  let pageToken = '';
+  const maxPages = Math.ceil(limitKuota / 50);
 
-  if (!playlistRes.ok) {
-    return {
-      videos: [],
-      note: 'Gagal mengambil daftar unggahan YouTube. Periksa kuota atau validitas YOUTUBE_API_KEY.',
+  for (let page = 0; page < maxPages && collectedIds.length < limitKuota; page += 1) {
+    const pageLimit = Math.min(50, limitKuota - collectedIds.length);
+    const tokenParam = pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : '';
+    const playlistRes = await fetch(
+      `https://www.googleapis.com/youtube/v3/playlistItems?part=snippet&playlistId=${encodeURIComponent(
+        uploadsPlaylistId
+      )}&maxResults=${pageLimit}${tokenParam}&key=${keyParam}`,
+      { signal: AbortSignal.timeout(8000) }
+    );
+
+    if (!playlistRes.ok) {
+      if (collectedIds.length > 0) break;
+      return {
+        videos: [],
+        note: 'Gagal mengambil daftar unggahan YouTube. Periksa kuota atau validitas YOUTUBE_API_KEY.',
+      };
+    }
+
+    const playlistData = (await playlistRes.json()) as {
+      nextPageToken?: string;
+      items?: Array<{
+        snippet?: {
+          resourceId?: { videoId?: string };
+        };
+      }>;
     };
+
+    for (const item of playlistData.items ?? []) {
+      const vid = item.snippet?.resourceId?.videoId;
+      if (vid && !collectedIds.includes(vid)) {
+        collectedIds.push(vid);
+      }
+    }
+
+    if (!playlistData.nextPageToken) break;
+    pageToken = playlistData.nextPageToken;
   }
 
-  const playlistData = (await playlistRes.json()) as {
-    items?: Array<{
-      snippet?: {
-        resourceId?: { videoId?: string };
-        title?: string;
-        description?: string;
-        publishedAt?: string;
-      };
-    }>;
-  };
-
-  const rawItems = playlistData.items ?? [];
-  const videoIds = rawItems
-    .map((item) => item.snippet?.resourceId?.videoId)
-    .filter((id): id is string => Boolean(id))
-    .slice(0, limitKuota);
-
+  const videoIds = collectedIds.slice(0, limitKuota);
   if (videoIds.length === 0) {
     return { videos: [] };
   }
 
-  // 3. Fetch full snippet + statistics (viewCount) for up to limitKuota video IDs
-  const videosRes = await fetch(
-    `https://www.googleapis.com/youtube/v3/videos?part=snippet,statistics&id=${encodeURIComponent(
-      videoIds.join(',')
-    )}&key=${keyParam}`,
-    { signal: AbortSignal.timeout(8000) }
-  );
-
-  if (!videosRes.ok) {
-    return {
-      videos: [],
-      note: 'Gagal mengambil statistik views dari YouTube Data API.',
+  // 3. Fetch full snippet + statistics (viewCount) in batches of 50 video IDs
+  type YouTubeVideoApiItem = {
+    id?: string;
+    snippet?: {
+      title?: string;
+      description?: string;
+      channelTitle?: string;
+      tags?: string[];
+      publishedAt?: string;
     };
-  }
-
-  const videosData = (await videosRes.json()) as {
-    items?: Array<{
-      id?: string;
-      snippet?: {
-        title?: string;
-        description?: string;
-        channelTitle?: string;
-        tags?: string[];
-        publishedAt?: string;
-      };
-      statistics?: {
-        viewCount?: string;
-      };
-    }>;
+    statistics?: {
+      viewCount?: string;
+    };
   };
+
+  const allItems: YouTubeVideoApiItem[] = [];
+  for (let i = 0; i < videoIds.length; i += 50) {
+    const chunk = videoIds.slice(i, i + 50);
+    const videosRes = await fetch(
+      `https://www.googleapis.com/youtube/v3/videos?part=snippet,statistics&id=${encodeURIComponent(
+        chunk.join(',')
+      )}&key=${keyParam}`,
+      { signal: AbortSignal.timeout(8000) }
+    );
+
+    if (!videosRes.ok) {
+      if (allItems.length > 0) break;
+      return {
+        videos: [],
+        note: 'Gagal mengambil statistik views dari YouTube Data API.',
+      };
+    }
+
+    const videosData = (await videosRes.json()) as {
+      items?: YouTubeVideoApiItem[];
+    };
+    if (Array.isArray(videosData.items)) {
+      allItems.push(...videosData.items);
+    }
+  }
 
   const allFetched: VideoItem[] = [];
   const results: VideoItem[] = [];
-  for (const item of videosData.items ?? []) {
+  for (const item of allItems) {
     const id = item.id;
     if (!id) continue;
     const title = item.snippet?.title ?? '';
@@ -543,7 +566,7 @@ export async function searchAccountVideos(
   needsManualLinks?: boolean;
   message?: string;
 }> {
-  const platformCap = getDailyLimit(platform);
+  const platformCap = getPerSearchFetchCap(platform);
   const limitKuota = Math.max(1, Math.min(platformCap, maxResults ?? platformCap));
   if (platform === 'YouTube') {
     if (process.env.YOUTUBE_API_KEY?.trim()) {
@@ -1411,6 +1434,8 @@ export async function fetchBulkVideosByUrls(
 ): Promise<{
   videos: VideoItem[];
   fetchedCount: number;
+  limitedFetchedCount: number;
+  lastLimitedPlatform: Platform | null;
   invalidCount: number;
   filteredOutCount: number;
   note?: string;
@@ -1443,10 +1468,16 @@ export async function fetchBulkVideosByUrls(
   const seenIds = new Set<string>();
   const matchedVideos: VideoItem[] = [];
   let filteredOutCount = 0;
+  let limitedFetchedCount = 0;
+  let lastLimitedPlatform: Platform | null = null;
 
   for (const entry of results) {
     if (seenIds.has(entry.video.video_id)) continue;
     seenIds.add(entry.video.video_id);
+    if (isQuotaLimitedPlatform(entry.video.platform)) {
+      limitedFetchedCount += 1;
+      lastLimitedPlatform = entry.video.platform;
+    }
 
     if (hasFilter && !matchesVideoFilters(entry.searchableText, keyword, tagAccount)) {
       filteredOutCount += 1;
@@ -1469,6 +1500,8 @@ export async function fetchBulkVideosByUrls(
   return {
     videos: matchedVideos.slice(0, cap),
     fetchedCount: seenIds.size,
+    limitedFetchedCount,
+    lastLimitedPlatform,
     invalidCount,
     filteredOutCount,
     note: notes.length > 0 ? notes.join(' ') : undefined,
